@@ -26,3 +26,16 @@ so you may need to toggle it off and on after an update.
 ## Config keys
 `max_history`, `inline_items`, `folder_size`, `title_length`, `hotkey` (e.g. `"cmd+shift+v"`,
 `"ctrl+alt+KeyC"`), `paste_on_select`, `persist_history`, `ignore_concealed`, `capture_images`, `max_image_mb` (default 20).
+
+## Install from a release
+Download `Clipcod-<version>.dmg` from the GitHub Releases page, open it and drag Clipcod into Applications.
+The build is universal (Apple Silicon and Intel).
+
+The app is not notarized by Apple (that needs a paid Developer ID), so the first launch is blocked.
+Open it once, then go to System Settings → Privacy & Security and click "Open Anyway". Alternatively run:
+
+    xattr -dr com.apple.quarantine /Applications/Clipcod.app
+
+## Make a release build
+
+    scripts/dmg.sh   # builds target/Clipcod-<version>.dmg (needs: rustup target add aarch64-apple-darwin x86_64-apple-darwin)
