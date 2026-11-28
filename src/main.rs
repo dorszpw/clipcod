@@ -1,6 +1,6 @@
 //! Clipcod: a menu bar clipboard history for macOS.
 //!
-//! - Polls the general pasteboard for new plain-text entries.
+//! - Polls the general pasteboard for new text and image (PNG/TIFF) entries.
 //! - Shows history in a status bar menu and in a popup at the mouse on a global hotkey.
 //! - Picking an entry copies it back and (optionally) pastes it into the frontmost app.
 
@@ -9,6 +9,7 @@
 mod store;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::str::FromStr;
 
@@ -16,15 +17,20 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, Sel};
-use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSImage, NSMenu,
-    NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSRunningApplication, NSStatusBar,
+    NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSEvent, NSEventModifierFlags,
+    NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardType, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSRunningApplication, NSStatusBar,
     NSStatusItem, NSWorkspace,
 };
-use objc2_foundation::{NSDictionary, NSNumber, NSObjectProtocol, NSString, NSTimer};
+use objc2_foundation::{NSData, NSDictionary, NSNumber, NSObjectProtocol, NSSize, NSString, NSTimer};
 
-use store::{Config, History};
+use store::{Config, Entry, History, ImageKind};
+
+/// Thumbnail bounding box in the menu, in points.
+const THUMB_W: f64 = 96.0;
+const THUMB_H: f64 = 48.0;
 
 const POLL_INTERVAL: f64 = 0.5;
 const HISTORY_SIZES: &[usize] = &[10, 20, 50, 100, 200, 500];
@@ -107,6 +113,8 @@ struct App {
     hotkey: Option<HotKey>,
     hotkey_error: Option<String>,
     prev_app: Option<Retained<NSRunningApplication>>,
+    /// Menu thumbnails keyed by image file name.
+    thumbs: HashMap<String, Retained<NSImage>>,
 }
 
 thread_local! {
@@ -147,6 +155,8 @@ define_class!(
         fn clear_history(&self, _sender: &NSMenuItem) {
             with_app(|app| {
                 app.history.clear();
+                app.history.gc_images();
+                app.thumbs.clear();
                 History::delete_file();
             });
             rebuild_status_menu();
@@ -184,6 +194,11 @@ define_class!(
         #[unsafe(method(toggleConcealed:))]
         fn toggle_concealed(&self, _sender: &NSMenuItem) {
             update_config(|c| c.ignore_concealed = !c.ignore_concealed);
+        }
+
+        #[unsafe(method(toggleImages:))]
+        fn toggle_images(&self, _sender: &NSMenuItem) {
+            update_config(|c| c.capture_images = !c.capture_images);
         }
 
         #[unsafe(method(openConfig:))]
@@ -244,14 +259,20 @@ fn poll_pasteboard() {
                 }
             }
         }
-        let Some(s) = pb.stringForType(NSPasteboardTypeString) else {
+        // Text wins when both are present (e.g. rich text that also carries a picture of itself).
+        let entry = if let Some(s) = pb.stringForType(NSPasteboardTypeString) {
+            Entry::Text(s.to_string())
+        } else if app.config.capture_images {
+            match read_image(&pb, app.config.max_image_mb * 1024 * 1024) {
+                Some(e) => e,
+                None => return false,
+            }
+        } else {
             return false;
         };
         let max = app.config.max_history;
-        if app.history.push(s.to_string(), max) {
-            if app.config.persist_history {
-                app.history.save();
-            }
+        if app.history.push(entry, max) {
+            history_changed(app);
             true
         } else {
             false
@@ -260,6 +281,81 @@ fn poll_pasteboard() {
     .unwrap_or(false);
     if changed {
         rebuild_status_menu();
+    }
+}
+
+/// Save history and drop image files / thumbnails that fell out of it.
+fn history_changed(app: &mut App) {
+    if app.config.persist_history {
+        app.history.save();
+    }
+    app.history.gc_images();
+    let live: std::collections::HashSet<String> = app
+        .history
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Image(i) => Some(i.file.clone()),
+            _ => None,
+        })
+        .collect();
+    app.thumbs.retain(|k, _| live.contains(k));
+}
+
+unsafe fn image_type(kind: ImageKind) -> &'static NSPasteboardType {
+    match kind {
+        ImageKind::Png => NSPasteboardTypePNG,
+        ImageKind::Tiff => NSPasteboardTypeTIFF,
+    }
+}
+
+/// Read a PNG or TIFF image from the pasteboard and store it on disk.
+fn read_image(pb: &NSPasteboard, max_bytes: usize) -> Option<Entry> {
+    unsafe {
+        for kind in [ImageKind::Png, ImageKind::Tiff] {
+            let Some(data) = pb.dataForType(image_type(kind)) else { continue };
+            if data.length() == 0 || data.length() > max_bytes {
+                return None;
+            }
+            let (w, h) = match NSBitmapImageRep::imageRepWithData(&data) {
+                Some(rep) => (rep.pixelsWide() as usize, rep.pixelsHigh() as usize),
+                None => continue, // not decodable, try the next type
+            };
+            let bytes = data.to_vec();
+            return store::store_image(&bytes, kind, w, h).map(Entry::Image);
+        }
+    }
+    None
+}
+
+fn thumbnail(app: &mut App, img: &store::ImageEntry) -> Option<Retained<NSImage>> {
+    if let Some(t) = app.thumbs.get(&img.file) {
+        return Some(t.clone());
+    }
+    let bytes = std::fs::read(img.path()).ok()?;
+    unsafe {
+        let data = NSData::with_bytes(&bytes);
+        let image = NSImage::initWithData(NSImage::alloc(), &data)?;
+        let (w, h) = (img.width.max(1) as f64, img.height.max(1) as f64);
+        let scale = (THUMB_W / w).min(THUMB_H / h).min(1.0);
+        image.setSize(NSSize::new((w * scale).max(1.0), (h * scale).max(1.0)));
+        app.thumbs.insert(img.file.clone(), image.clone());
+        Some(image)
+    }
+}
+
+fn ensure_thumbs(app: &mut App) {
+    let images: Vec<store::ImageEntry> = app
+        .history
+        .items
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Image(i) => Some(i.clone()),
+            _ => None,
+        })
+        .collect();
+    for img in images {
+        thumbnail(app, &img);
     }
 }
 
@@ -280,6 +376,7 @@ fn show_popup() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let menu = with_app(|app| {
         app.prev_app = unsafe { NSWorkspace::sharedWorkspace().frontmostApplication() };
+        ensure_thumbs(app);
         build_menu(app, mtm)
     });
     let Some(menu) = menu else { return };
@@ -293,20 +390,35 @@ fn show_popup() {
 fn pick_item(index: usize) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let paste = with_app(|app| {
-        let Some(text) = app.history.items.get(index).cloned() else {
+        let Some(entry) = app.history.items.get(index).cloned() else {
             return false;
         };
         unsafe {
             let pb = NSPasteboard::generalPasteboard();
-            pb.clearContents();
-            pb.setString_forType(&NSString::from_str(&text), NSPasteboardTypeString);
+            let ok = match &entry {
+                Entry::Text(text) => {
+                    pb.clearContents();
+                    pb.setString_forType(&NSString::from_str(text), NSPasteboardTypeString)
+                }
+                Entry::Image(img) => match std::fs::read(img.path()) {
+                    Ok(bytes) => {
+                        pb.clearContents();
+                        pb.setData_forType(Some(&NSData::with_bytes(&bytes)), image_type(img.kind))
+                    }
+                    Err(e) => {
+                        eprintln!("clipcod: image file missing: {e}");
+                        false
+                    }
+                },
+            };
             app.last_change = pb.changeCount();
+            if !ok {
+                return false;
+            }
         }
         let max = app.config.max_history;
-        app.history.push(text, max);
-        if app.config.persist_history {
-            app.history.save();
-        }
+        app.history.push(entry, max);
+        history_changed(app);
         if let Some(prev) = app.prev_app.take() {
             unsafe {
                 #[allow(deprecated)]
@@ -348,9 +460,8 @@ fn update_config(f: impl FnOnce(&mut Config)) {
         f(&mut app.config);
         app.config.sanitize();
         app.history.truncate(app.config.max_history);
-        if app.config.persist_history {
-            app.history.save();
-        } else if old_persist {
+        history_changed(app);
+        if !app.config.persist_history && old_persist {
             History::delete_file();
         }
         store::save_config(&app.config);
@@ -410,17 +521,29 @@ fn item(
 }
 
 fn history_item(mtm: MainThreadMarker, app: &App, index: usize, key: &str) -> Retained<NSMenuItem> {
-    let text = &app.history.items[index];
-    let title = store::menu_title(text, app.config.title_length);
+    let entry = &app.history.items[index];
+    let title = match entry {
+        Entry::Text(text) => store::menu_title(text, app.config.title_length),
+        Entry::Image(img) => store::image_title(img),
+    };
     let it = item(mtm, &title, Some(sel!(pick:)), key, &app.controller);
     unsafe {
         it.setTag(index as isize);
         if !key.is_empty() {
             it.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
         }
-        if text.chars().count() > app.config.title_length || text.contains('\n') {
-            let preview: String = text.chars().take(1000).collect();
-            it.setToolTip(Some(&NSString::from_str(&preview)));
+        match entry {
+            Entry::Text(text) => {
+                if text.chars().count() > app.config.title_length || text.contains('\n') {
+                    let preview: String = text.chars().take(1000).collect();
+                    it.setToolTip(Some(&NSString::from_str(&preview)));
+                }
+            }
+            Entry::Image(img) => {
+                if let Some(thumb) = app.thumbs.get(&img.file) {
+                    it.setImage(Some(thumb));
+                }
+            }
         }
     }
     it
@@ -530,6 +653,7 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
         ));
         pm.addItem(&NSMenuItem::separatorItem(mtm));
         pm.addItem(&toggle_item(mtm, app, "Paste After Selecting", cfg.paste_on_select, sel!(togglePaste:)));
+        pm.addItem(&toggle_item(mtm, app, "Keep Images", cfg.capture_images, sel!(toggleImages:)));
         pm.addItem(&toggle_item(mtm, app, "Remember History After Quit", cfg.persist_history, sel!(togglePersist:)));
         pm.addItem(&toggle_item(mtm, app, "Ignore Passwords (Concealed Items)", cfg.ignore_concealed, sel!(toggleConcealed:)));
         pm.addItem(&NSMenuItem::separatorItem(mtm));
@@ -547,6 +671,7 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
 fn rebuild_status_menu() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     with_app(|app| {
+        ensure_thumbs(app);
         let menu = build_menu(app, mtm);
         unsafe { app.status_item.setMenu(Some(&menu)) };
     });
@@ -601,6 +726,7 @@ fn main() {
         hotkey: None,
         hotkey_error: None,
         prev_app: None,
+        thumbs: HashMap::new(),
     };
     register_hotkey(&mut app);
     let wants_paste = app.config.paste_on_select;
