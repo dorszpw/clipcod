@@ -1,4 +1,4 @@
-//! Clipjar: a menu bar clipboard history for macOS.
+//! Clipcod: a menu bar clipboard history for macOS.
 //!
 //! - Polls the general pasteboard for new plain-text entries.
 //! - Shows history in a status bar menu and in a popup at the mouse on a global hotkey.
@@ -123,7 +123,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "ClipjarController"]
+    #[name = "ClipcodController"]
     struct Controller;
 
     impl Controller {
@@ -378,7 +378,7 @@ fn register_hotkey(app: &mut App) {
         Err(e) => app.hotkey_error = Some(format!("bad hotkey \"{}\": {e}", app.config.hotkey)),
     }
     if let Some(e) = &app.hotkey_error {
-        eprintln!("clipjar: {e}");
+        eprintln!("clipcod: {e}");
     }
 }
 
@@ -539,7 +539,7 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
         menu.addItem(&prefs);
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&item(mtm, "Quit Clipjar", Some(sel!(quit:)), "q", ctrl));
+        menu.addItem(&item(mtm, "Quit Clipcod", Some(sel!(quit:)), "q", ctrl));
         menu
     }
 }
@@ -568,7 +568,7 @@ fn main() {
         if let Some(button) = item.button(mtm) {
             let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(
                 &NSString::from_str("doc.on.clipboard"),
-                Some(&NSString::from_str("Clipjar")),
+                Some(&NSString::from_str("Clipcod")),
             );
             match img {
                 Some(img) => {
@@ -577,7 +577,7 @@ fn main() {
                 }
                 None => button.setTitle(&NSString::from_str("Clip")),
             }
-            button.setToolTip(Some(&NSString::from_str("Clipjar")));
+            button.setToolTip(Some(&NSString::from_str("Clipcod")));
         }
         item
     };
@@ -586,7 +586,7 @@ fn main() {
     let hotkey_manager = match GlobalHotKeyManager::new() {
         Ok(m) => Some(m),
         Err(e) => {
-            eprintln!("clipjar: global hotkeys unavailable: {e}");
+            eprintln!("clipcod: global hotkeys unavailable: {e}");
             None
         }
     };

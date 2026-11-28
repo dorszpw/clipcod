@@ -1,4 +1,4 @@
-# Clipjar
+# Clipcod
 
 A small macOS menu bar clipboard history manager written in Rust, inspired by how Clipmenu works.
 
@@ -7,7 +7,7 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
 - First N entries shown inline with number shortcuts 1–9, 0; older entries grouped in folders of 10.
 - Global hotkey (default ⇧⌘V) pops the history menu at the mouse pointer.
 - Picking an entry copies it and pastes it into the frontmost app (needs Accessibility permission).
-- History persists across restarts in `~/Library/Application Support/Clipjar/history.json` (mode 0600).
+- History persists across restarts in `~/Library/Application Support/Clipcod/history.json` (mode 0600).
 - Items marked concealed by password managers are skipped.
 - Preferences submenu: history size, inline count, hotkey, paste-after-select, persistence, password skipping.
   Everything else lives in `config.json` next to the history (Preferences → Open Config File…).
@@ -15,10 +15,10 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
 ## Build
 Requires Xcode Command Line Tools and Rust (rustup).
 
-    scripts/bundle.sh            # builds target/Clipjar.app
+    scripts/bundle.sh            # builds target/Clipcod.app
     scripts/bundle.sh --install  # also copies to ~/Applications and launches it
 
-On first paste, macOS asks to grant Clipjar Accessibility access
+On first paste, macOS asks to grant Clipcod Accessibility access
 (System Settings → Privacy & Security → Accessibility). Rebuilding changes the ad-hoc signature,
 so you may need to toggle it off and on after an update.
 

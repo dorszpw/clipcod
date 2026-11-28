@@ -1,5 +1,5 @@
 //! Config and history persistence. Everything lives in
-//! ~/Library/Application Support/Clipjar/ as JSON.
+//! ~/Library/Application Support/Clipcod/ as JSON.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -56,7 +56,7 @@ impl Config {
 
 pub fn data_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join("Library/Application Support/Clipjar")
+    PathBuf::from(home).join("Library/Application Support/Clipcod")
 }
 
 pub fn config_path() -> PathBuf {
@@ -99,7 +99,7 @@ pub fn load_config() -> Config {
 pub fn save_config(cfg: &Config) {
     if let Ok(json) = serde_json::to_vec_pretty(cfg) {
         if let Err(e) = write_private(&config_path(), &json) {
-            eprintln!("clipjar: could not save config: {e}");
+            eprintln!("clipcod: could not save config: {e}");
         }
     }
 }
@@ -129,7 +129,7 @@ impl History {
         let file = HistoryFile { items: self.items.clone() };
         if let Ok(json) = serde_json::to_vec(&file) {
             if let Err(e) = write_private(&history_path(), &json) {
-                eprintln!("clipjar: could not save history: {e}");
+                eprintln!("clipcod: could not save history: {e}");
             }
         }
     }
