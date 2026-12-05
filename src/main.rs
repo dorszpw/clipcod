@@ -20,13 +20,13 @@ use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSEvent, NSEventModifierFlags,
-    NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardType, NSPasteboardTypePNG,
-    NSPasteboardTypeHTML, NSPasteboardTypeRTF, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSRunningApplication, NSStatusBar,
-    NSStatusItem, NSWorkspace,
+    NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardType, NSPasteboardTypeHTML,
+    NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString, NSPasteboardTypeTIFF,
+    NSRunningApplication, NSStatusBar, NSStatusItem, NSWorkspace,
 };
 use objc2_foundation::{
-    NSData, NSDictionary, NSNumber, NSObjectProtocol, NSSize, NSString, NSTimer, NSURL,
-    NSURLIsExcludedFromBackupKey,
+    NSData, NSDictionary, NSNumber, NSObjectProtocol, NSSize, NSString, NSTimer,
+    NSURLIsExcludedFromBackupKey, NSURL,
 };
 
 use store::{Config, Entry, History, ImageKind};
@@ -361,7 +361,8 @@ fn set_backup_exclusion(exclude: bool) {
         let url = NSURL::fileURLWithPath(&path);
         let value = NSNumber::new_bool(exclude);
         let value: &AnyObject = &value;
-        if let Err(e) = url.setResourceValue_forKey_error(Some(value), NSURLIsExcludedFromBackupKey) {
+        if let Err(e) = url.setResourceValue_forKey_error(Some(value), NSURLIsExcludedFromBackupKey)
+        {
             eprintln!("clipcod: could not change backup exclusion: {e:?}");
         }
     }
@@ -415,7 +416,9 @@ fn read_formatting(pb: &NSPasteboard, text: String) -> Entry {
 fn read_image(pb: &NSPasteboard, max_bytes: usize) -> Option<Entry> {
     unsafe {
         for kind in [ImageKind::Png, ImageKind::Tiff] {
-            let Some(data) = pb.dataForType(image_type(kind)) else { continue };
+            let Some(data) = pb.dataForType(image_type(kind)) else {
+                continue;
+            };
             if data.length() == 0 || data.length() > max_bytes {
                 return None;
             }
@@ -475,7 +478,9 @@ fn poll_hotkey() {
 }
 
 fn show_popup() {
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     let menu = with_app(|app| {
         app.prev_app = unsafe { NSWorkspace::sharedWorkspace().frontmostApplication() };
         ensure_thumbs(app);
@@ -491,7 +496,9 @@ fn show_popup() {
 
 /// `alternate`: the user held ⌥, so use the opposite of the default paste style.
 fn pick_item(index: usize, alternate: bool) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     let paste = with_app(|app| {
         let Some(entry) = app.history.items.get(index).cloned() else {
             return false;
@@ -506,7 +513,8 @@ fn pick_item(index: usize, alternate: bool) {
                 Entry::Rich(rich) => {
                     let formatted = app.config.paste_plain_by_default == alternate;
                     pb.clearContents();
-                    let ok = pb.setString_forType(&NSString::from_str(&rich.text), NSPasteboardTypeString);
+                    let ok = pb
+                        .setString_forType(&NSString::from_str(&rich.text), NSPasteboardTypeString);
                     if formatted {
                         for (path, ty) in [
                             (rich.rtf_path(), NSPasteboardTypeRTF),
@@ -687,7 +695,13 @@ fn add_history_item(menu: &NSMenu, mtm: MainThreadMarker, app: &App, index: usiz
         Entry::Image(img) => store::image_title(img),
         _ => store::menu_title(entry.text().unwrap_or_default(), app.config.title_length),
     };
-    let del = item(mtm, &format!("Delete: {name}"), Some(sel!(deleteItem:)), key, &app.controller);
+    let del = item(
+        mtm,
+        &format!("Delete: {name}"),
+        Some(sel!(deleteItem:)),
+        key,
+        &app.controller,
+    );
     unsafe {
         del.setTag(index as isize);
         del.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
@@ -696,8 +710,15 @@ fn add_history_item(menu: &NSMenu, mtm: MainThreadMarker, app: &App, index: usiz
     }
 
     let Entry::Rich(r) = entry else { return };
-    let suffix = if app.config.paste_plain_by_default { "  (with formatting)" } else { "  (plain text)" };
-    let title = format!("{}{suffix}", store::menu_title(&r.text, app.config.title_length));
+    let suffix = if app.config.paste_plain_by_default {
+        "  (with formatting)"
+    } else {
+        "  (plain text)"
+    };
+    let title = format!(
+        "{}{suffix}",
+        store::menu_title(&r.text, app.config.title_length)
+    );
     let alt = item(mtm, &title, Some(sel!(pickAlt:)), key, &app.controller);
     text_tooltip_and_image(app, &app.history.items[index], &alt);
     unsafe {
@@ -735,7 +756,13 @@ fn choice_menu<T: PartialEq>(
     parent
 }
 
-fn toggle_item(mtm: MainThreadMarker, app: &App, title: &str, on: bool, action: Sel) -> Retained<NSMenuItem> {
+fn toggle_item(
+    mtm: MainThreadMarker,
+    app: &App,
+    title: &str,
+    on: bool,
+    action: Sel,
+) -> Retained<NSMenuItem> {
     let it = item(mtm, title, Some(action), "", &app.controller);
     unsafe { it.setState(if on { 1 } else { 0 }) };
     it
@@ -780,7 +807,12 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
 
         if n > 0 {
             menu.addItem(&NSMenuItem::separatorItem(mtm));
-            if app.history.items.iter().any(|e| matches!(e, Entry::Rich(_))) {
+            if app
+                .history
+                .items
+                .iter()
+                .any(|e| matches!(e, Entry::Rich(_)))
+            {
                 let hint = if app.config.paste_plain_by_default {
                     "Hold ⌥ to paste with formatting"
                 } else {
@@ -803,15 +835,29 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
         pm.setAutoenablesItems(false);
         let cfg = &app.config;
         pm.addItem(&choice_menu(
-            mtm, app, "History Size", HISTORY_SIZES, &cfg.max_history,
-            |n| format!("{n} items"), sel!(setMaxHistory:),
+            mtm,
+            app,
+            "History Size",
+            HISTORY_SIZES,
+            &cfg.max_history,
+            |n| format!("{n} items"),
+            sel!(setMaxHistory:),
         ));
         pm.addItem(&choice_menu(
-            mtm, app, "Items Shown Inline", INLINE_SIZES, &cfg.inline_items,
-            |n| format!("{n}"), sel!(setInline:),
+            mtm,
+            app,
+            "Items Shown Inline",
+            INLINE_SIZES,
+            &cfg.inline_items,
+            |n| format!("{n}"),
+            sel!(setInline:),
         ));
         pm.addItem(&choice_menu(
-            mtm, app, "Delete Clips After", AGE_CHOICES, &cfg.max_age_days,
+            mtm,
+            app,
+            "Delete Clips After",
+            AGE_CHOICES,
+            &cfg.max_age_days,
             |d| match d {
                 0 => "Never".to_string(),
                 1 => "1 day".to_string(),
@@ -828,20 +874,79 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
             },
         };
         pm.addItem(&choice_menu(
-            mtm, app, &hk_title, &hk_keys, &cfg.hotkey.as_str(),
-            |k| HOTKEYS.iter().find(|h| h.0 == *k).map(|h| h.1).unwrap_or(k).to_string(),
+            mtm,
+            app,
+            &hk_title,
+            &hk_keys,
+            &cfg.hotkey.as_str(),
+            |k| {
+                HOTKEYS
+                    .iter()
+                    .find(|h| h.0 == *k)
+                    .map(|h| h.1)
+                    .unwrap_or(k)
+                    .to_string()
+            },
             sel!(setHotkey:),
         ));
         pm.addItem(&NSMenuItem::separatorItem(mtm));
-        pm.addItem(&toggle_item(mtm, app, "Paste After Selecting", cfg.paste_on_select, sel!(togglePaste:)));
-        pm.addItem(&toggle_item(mtm, app, "Paste as Plain Text (hold ⌥ for formatting)", cfg.paste_plain_by_default, sel!(togglePlain:)));
-        pm.addItem(&toggle_item(mtm, app, "Keep Images", cfg.capture_images, sel!(toggleImages:)));
-        pm.addItem(&toggle_item(mtm, app, "Remember History After Quit", cfg.persist_history, sel!(togglePersist:)));
-        pm.addItem(&toggle_item(mtm, app, "Ignore Passwords (Concealed Items)", cfg.ignore_concealed, sel!(toggleConcealed:)));
-        pm.addItem(&toggle_item(mtm, app, "Keep History Out of Time Machine", cfg.exclude_from_backups, sel!(toggleBackup:)));
+        pm.addItem(&toggle_item(
+            mtm,
+            app,
+            "Paste After Selecting",
+            cfg.paste_on_select,
+            sel!(togglePaste:),
+        ));
+        pm.addItem(&toggle_item(
+            mtm,
+            app,
+            "Paste as Plain Text (hold ⌥ for formatting)",
+            cfg.paste_plain_by_default,
+            sel!(togglePlain:),
+        ));
+        pm.addItem(&toggle_item(
+            mtm,
+            app,
+            "Keep Images",
+            cfg.capture_images,
+            sel!(toggleImages:),
+        ));
+        pm.addItem(&toggle_item(
+            mtm,
+            app,
+            "Remember History After Quit",
+            cfg.persist_history,
+            sel!(togglePersist:),
+        ));
+        pm.addItem(&toggle_item(
+            mtm,
+            app,
+            "Ignore Passwords (Concealed Items)",
+            cfg.ignore_concealed,
+            sel!(toggleConcealed:),
+        ));
+        pm.addItem(&toggle_item(
+            mtm,
+            app,
+            "Keep History Out of Time Machine",
+            cfg.exclude_from_backups,
+            sel!(toggleBackup:),
+        ));
         pm.addItem(&NSMenuItem::separatorItem(mtm));
-        pm.addItem(&item(mtm, "Open Config File…", Some(sel!(openConfig:)), "", ctrl));
-        pm.addItem(&item(mtm, "Reload Config File", Some(sel!(reloadConfig:)), "", ctrl));
+        pm.addItem(&item(
+            mtm,
+            "Open Config File…",
+            Some(sel!(openConfig:)),
+            "",
+            ctrl,
+        ));
+        pm.addItem(&item(
+            mtm,
+            "Reload Config File",
+            Some(sel!(reloadConfig:)),
+            "",
+            ctrl,
+        ));
         prefs.setSubmenu(Some(&pm));
         menu.addItem(&prefs);
 
@@ -852,7 +957,9 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
 }
 
 fn rebuild_status_menu() {
-    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     with_app(|app| {
         ensure_thumbs(app);
         let menu = build_menu(app, mtm);
@@ -872,7 +979,11 @@ fn main() {
     if config.exclude_from_backups {
         set_backup_exclusion(true);
     }
-    let history = if config.persist_history { History::load() } else { History::default() };
+    let history = if config.persist_history {
+        History::load()
+    } else {
+        History::default()
+    };
 
     let controller = Controller::new(mtm);
     let status_item = unsafe {
