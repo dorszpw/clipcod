@@ -224,7 +224,12 @@ impl Entry {
     pub fn files(&self) -> Vec<&str> {
         match self {
             Entry::Text(_) => vec![],
-            Entry::Rich(r) => r.rtf.iter().chain(r.html.iter()).map(|s| s.as_str()).collect(),
+            Entry::Rich(r) => r
+                .rtf
+                .iter()
+                .chain(r.html.iter())
+                .map(|s| s.as_str())
+                .collect(),
             Entry::Image(i) => vec![i.file.as_str()],
         }
     }
@@ -246,11 +251,22 @@ pub fn store_blob(data: &[u8], ext: &str) -> Option<String> {
 }
 
 /// Write image bytes to images/ under a content-hash name and return the entry.
-pub fn store_image(data: &[u8], kind: ImageKind, width: usize, height: usize) -> Option<ImageEntry> {
+pub fn store_image(
+    data: &[u8],
+    kind: ImageKind,
+    width: usize,
+    height: usize,
+) -> Option<ImageEntry> {
     let mut h = DefaultHasher::new();
     data.hash(&mut h);
     let file = format!("{:016x}-{}.{}", h.finish(), data.len(), kind.ext());
-    let entry = ImageEntry { file, kind, width, height, bytes: data.len() };
+    let entry = ImageEntry {
+        file,
+        kind,
+        width,
+        height,
+        bytes: data.len(),
+    };
     let path = entry.path();
     if !path.exists() {
         if let Err(e) = write_private(&path, data) {
@@ -323,7 +339,10 @@ impl History {
     }
 
     pub fn save(&self) {
-        let file = HistoryFile { items: self.items.clone(), added: self.added.clone() };
+        let file = HistoryFile {
+            items: self.items.clone(),
+            added: self.added.clone(),
+        };
         if let Ok(json) = serde_json::to_vec(&file) {
             if let Err(e) = write_private(&history_path(), &json) {
                 eprintln!("clipcod: could not save history: {e}");
@@ -360,7 +379,12 @@ impl History {
     }
 
     fn retain(&mut self, mut keep: impl FnMut(&Entry, u64) -> bool) {
-        let flags: Vec<bool> = self.items.iter().zip(&self.added).map(|(e, &t)| keep(e, t)).collect();
+        let flags: Vec<bool> = self
+            .items
+            .iter()
+            .zip(&self.added)
+            .map(|(e, &t)| keep(e, t))
+            .collect();
         let mut i = 0;
         self.items.retain(|_| {
             i += 1;
@@ -406,11 +430,7 @@ impl History {
 
     /// Delete image files no longer referenced by history.
     pub fn gc_images(&self) {
-        let keep: HashSet<&str> = self
-            .items
-            .iter()
-            .flat_map(|e| e.files())
-            .collect();
+        let keep: HashSet<&str> = self.items.iter().flat_map(|e| e.files()).collect();
         if let Ok(dir) = fs::read_dir(images_dir()) {
             for f in dir.flatten() {
                 let name = f.file_name();
@@ -494,12 +514,24 @@ mod tests {
             height: 3,
             bytes: 10,
         });
-        let json = serde_json::to_string(&HistoryFile { items: vec![t("a"), img.clone()], added: vec![] }).unwrap();
+        let json = serde_json::to_string(&HistoryFile {
+            items: vec![t("a"), img.clone()],
+            added: vec![],
+        })
+        .unwrap();
         let back: HistoryFile = serde_json::from_str(&json).unwrap();
         assert_eq!(back.items, vec![t("a"), img]);
 
-        let rich = Entry::Rich(RichEntry { text: "b".into(), rtf: Some("r.rtf".into()), html: None });
-        let json = serde_json::to_string(&HistoryFile { items: vec![rich.clone()], added: vec![] }).unwrap();
+        let rich = Entry::Rich(RichEntry {
+            text: "b".into(),
+            rtf: Some("r.rtf".into()),
+            html: None,
+        });
+        let json = serde_json::to_string(&HistoryFile {
+            items: vec![rich.clone()],
+            added: vec![],
+        })
+        .unwrap();
         let back: HistoryFile = serde_json::from_str(&json).unwrap();
         assert_eq!(back.items, vec![rich]);
     }
@@ -507,7 +539,11 @@ mod tests {
     #[test]
     fn same_text_replaces_formatted_or_plain() {
         let mut h = History::default();
-        let rich = Entry::Rich(RichEntry { text: "a".into(), rtf: Some("r.rtf".into()), html: None });
+        let rich = Entry::Rich(RichEntry {
+            text: "a".into(),
+            rtf: Some("r.rtf".into()),
+            html: None,
+        });
         h.push(t("a"), 5);
         h.push(t("b"), 5);
         assert!(h.push(rich.clone(), 5));
@@ -536,6 +572,37 @@ mod tests {
     fn old_file_without_times_loads() {
         let f: HistoryFile = serde_json::from_str(r#"{"items":["a"]}"#).unwrap();
         assert!(f.added.is_empty());
+    }
+
+    #[test]
+    fn partial_config_gets_defaults_and_is_clamped() {
+        let mut c: Config =
+            serde_json::from_str(r#"{"max_history": 0, "title_length": 1000}"#).unwrap();
+        c.sanitize();
+        assert_eq!(c.max_history, 1);
+        assert_eq!(c.title_length, 200);
+        assert_eq!(c.hotkey, "cmd+shift+v");
+        assert_eq!(c.max_age_days, 7);
+        assert!(c.paste_plain_by_default);
+    }
+
+    #[test]
+    fn image_titles() {
+        let mut img = ImageEntry {
+            file: "x.png".into(),
+            kind: ImageKind::Png,
+            width: 640,
+            height: 480,
+            bytes: 1500,
+        };
+        assert_eq!(image_title(&img), "Image 640×480 (2 KB)");
+        img.bytes = 3 * 1024 * 1024 / 2;
+        assert_eq!(image_title(&img), "Image 640×480 (1.5 MB)");
+    }
+
+    #[test]
+    fn titles_count_characters_not_bytes() {
+        assert_eq!(menu_title("zażółć gęślą", 6), "zażółć…");
     }
 
     #[test]

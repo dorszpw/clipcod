@@ -1,0 +1,17 @@
+# cargo-deny configuration: `cargo deny check licenses`
+# Run in CI (.github/workflows/ci.yml) so a dependency with a license that is not
+# compatible with shipping Clipcod under MIT fails the check.
+
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+[licenses]
+# Permissive licenses that are fine to ship inside an MIT app (with their notices).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Zlib",
+    "Unlicense",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9

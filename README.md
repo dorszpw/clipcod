@@ -55,8 +55,20 @@ Open it once, then go to System Settings → Privacy & Security and click "Open 
 
     xattr -dr com.apple.quarantine /Applications/Clipcod.app
 
+## Licenses
+Clipcod is MIT licensed (see LICENSE). All dependencies are permissively licensed (MIT, Apache-2.0, Zlib,
+Unlicense); where a crate offers a choice it is used under MIT. `scripts/third_party_licenses.py` collects
+their notices into `THIRD_PARTY_LICENSES.txt`, which the build puts inside the app and on the disk image.
+CI runs `cargo deny check licenses` (config in `deny.toml`) on every pull request.
+
+## Development checks
+Every pull request runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test`
+on a macOS runner (`.github/workflows/ci.yml`). Run the same locally before pushing.
+
 ## Publish a release (GitHub Actions)
 Bump `version` in Cargo.toml, merge to main, then run **Actions → Release → Run workflow**.
+Optionally type the version (e.g. `0.3.0`) so it shows in the run list; the run fails if it doesn't match Cargo.toml.
+The job name and run summary always show the version, commit, release link and .dmg checksum.
 It tests, builds the universal .dmg on a macOS runner and publishes release `v<version>` with the .dmg attached.
 It refuses to run if that version is already released.
 

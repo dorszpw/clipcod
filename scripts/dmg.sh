@@ -12,6 +12,8 @@ rm -rf "$STAGE" "$DMG"
 mkdir -p "$STAGE"
 cp -R target/Clipcod.app "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
+cp LICENSE "$STAGE/LICENSE.txt"
+cp target/Clipcod.app/Contents/Resources/THIRD_PARTY_LICENSES.txt "$STAGE/"
 hdiutil create -volname "Clipcod $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGE"
 echo "Built $DMG"
