@@ -21,7 +21,7 @@ use objc2::{define_class, msg_send, sel, AllocAnyThread, MainThreadMarker, MainT
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSEvent, NSEventModifierFlags,
     NSImage, NSMenu, NSMenuItem, NSPasteboard, NSPasteboardType, NSPasteboardTypePNG,
-    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSRunningApplication, NSStatusBar,
+    NSPasteboardTypeHTML, NSPasteboardTypeRTF, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSRunningApplication, NSStatusBar,
     NSStatusItem, NSWorkspace,
 };
 use objc2_foundation::{NSData, NSDictionary, NSNumber, NSObjectProtocol, NSSize, NSString, NSTimer};
@@ -143,7 +143,13 @@ define_class!(
 
         #[unsafe(method(pick:))]
         fn pick(&self, sender: &NSMenuItem) {
-            pick_item(sender.tag() as usize);
+            pick_item(sender.tag() as usize, false);
+        }
+
+        /// The ⌥ alternate of a formatted entry: the opposite of the default paste style.
+        #[unsafe(method(pickAlt:))]
+        fn pick_alt(&self, sender: &NSMenuItem) {
+            pick_item(sender.tag() as usize, true);
         }
 
         #[unsafe(method(doPaste:))]
@@ -194,6 +200,11 @@ define_class!(
         #[unsafe(method(toggleConcealed:))]
         fn toggle_concealed(&self, _sender: &NSMenuItem) {
             update_config(|c| c.ignore_concealed = !c.ignore_concealed);
+        }
+
+        #[unsafe(method(togglePlain:))]
+        fn toggle_plain(&self, _sender: &NSMenuItem) {
+            update_config(|c| c.paste_plain_by_default = !c.paste_plain_by_default);
         }
 
         #[unsafe(method(toggleImages:))]
@@ -261,7 +272,7 @@ fn poll_pasteboard() {
         }
         // Text wins when both are present (e.g. rich text that also carries a picture of itself).
         let entry = if let Some(s) = pb.stringForType(NSPasteboardTypeString) {
-            Entry::Text(s.to_string())
+            read_formatting(&pb, s.to_string())
         } else if app.config.capture_images {
             match read_image(&pb, app.config.max_image_mb * 1024 * 1024) {
                 Some(e) => e,
@@ -294,10 +305,8 @@ fn history_changed(app: &mut App) {
         .history
         .items
         .iter()
-        .filter_map(|e| match e {
-            Entry::Image(i) => Some(i.file.clone()),
-            _ => None,
-        })
+        .flat_map(|e| e.files())
+        .map(str::to_owned)
         .collect();
     app.thumbs.retain(|k, _| live.contains(k));
 }
@@ -306,6 +315,27 @@ unsafe fn image_type(kind: ImageKind) -> &'static NSPasteboardType {
     match kind {
         ImageKind::Png => NSPasteboardTypePNG,
         ImageKind::Tiff => NSPasteboardTypeTIFF,
+    }
+}
+
+/// Formatted copies of text bigger than this are kept as plain text only.
+const MAX_FORMATTED_BYTES: usize = 8 * 1024 * 1024;
+
+/// Plain text plus any RTF/HTML version that came with it.
+fn read_formatting(pb: &NSPasteboard, text: String) -> Entry {
+    let grab = |ty: &NSPasteboardType, ext: &str| -> Option<String> {
+        let data = unsafe { pb.dataForType(ty) }?;
+        if data.length() == 0 || data.length() > MAX_FORMATTED_BYTES {
+            return None;
+        }
+        store::store_blob(&data.to_vec(), ext)
+    };
+    let rtf = grab(unsafe { NSPasteboardTypeRTF }, "rtf");
+    let html = grab(unsafe { NSPasteboardTypeHTML }, "html");
+    if rtf.is_none() && html.is_none() {
+        Entry::Text(text)
+    } else {
+        Entry::Rich(store::RichEntry { text, rtf, html })
     }
 }
 
@@ -387,7 +417,8 @@ fn show_popup() {
     }
 }
 
-fn pick_item(index: usize) {
+/// `alternate`: the user held ⌥, so use the opposite of the default paste style.
+fn pick_item(index: usize, alternate: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let paste = with_app(|app| {
         let Some(entry) = app.history.items.get(index).cloned() else {
@@ -399,6 +430,22 @@ fn pick_item(index: usize) {
                 Entry::Text(text) => {
                     pb.clearContents();
                     pb.setString_forType(&NSString::from_str(text), NSPasteboardTypeString)
+                }
+                Entry::Rich(rich) => {
+                    let formatted = app.config.paste_plain_by_default == alternate;
+                    pb.clearContents();
+                    let ok = pb.setString_forType(&NSString::from_str(&rich.text), NSPasteboardTypeString);
+                    if formatted {
+                        for (path, ty) in [
+                            (rich.rtf_path(), NSPasteboardTypeRTF),
+                            (rich.html_path(), NSPasteboardTypeHTML),
+                        ] {
+                            if let Some(bytes) = path.and_then(|p| std::fs::read(p).ok()) {
+                                pb.setData_forType(Some(&NSData::with_bytes(&bytes)), ty);
+                            }
+                        }
+                    }
+                    ok
                 }
                 Entry::Image(img) => match std::fs::read(img.path()) {
                     Ok(bytes) => {
@@ -524,29 +571,54 @@ fn history_item(mtm: MainThreadMarker, app: &App, index: usize, key: &str) -> Re
     let entry = &app.history.items[index];
     let title = match entry {
         Entry::Text(text) => store::menu_title(text, app.config.title_length),
+        Entry::Rich(r) => store::menu_title(&r.text, app.config.title_length),
         Entry::Image(img) => store::image_title(img),
     };
     let it = item(mtm, &title, Some(sel!(pick:)), key, &app.controller);
+    text_tooltip_and_image(app, entry, &it);
     unsafe {
         it.setTag(index as isize);
         if !key.is_empty() {
             it.setKeyEquivalentModifierMask(NSEventModifierFlags::empty());
         }
+    }
+    it
+}
+
+fn text_tooltip_and_image(app: &App, entry: &Entry, it: &NSMenuItem) {
+    unsafe {
         match entry {
-            Entry::Text(text) => {
-                if text.chars().count() > app.config.title_length || text.contains('\n') {
-                    let preview: String = text.chars().take(1000).collect();
-                    it.setToolTip(Some(&NSString::from_str(&preview)));
-                }
-            }
             Entry::Image(img) => {
                 if let Some(thumb) = app.thumbs.get(&img.file) {
                     it.setImage(Some(thumb));
                 }
             }
+            _ => {
+                let text = entry.text().unwrap_or_default();
+                if text.chars().count() > app.config.title_length || text.contains('\n') {
+                    let preview: String = text.chars().take(1000).collect();
+                    it.setToolTip(Some(&NSString::from_str(&preview)));
+                }
+            }
         }
     }
-    it
+}
+
+/// Add the entry, plus a hidden ⌥ alternate when it has formatting to keep or drop.
+fn add_history_item(menu: &NSMenu, mtm: MainThreadMarker, app: &App, index: usize, key: &str) {
+    let main = history_item(mtm, app, index, key);
+    unsafe { menu.addItem(&main) };
+    let Entry::Rich(r) = &app.history.items[index] else { return };
+    let suffix = if app.config.paste_plain_by_default { "  (with formatting)" } else { "  (plain text)" };
+    let title = format!("{}{suffix}", store::menu_title(&r.text, app.config.title_length));
+    let alt = item(mtm, &title, Some(sel!(pickAlt:)), key, &app.controller);
+    text_tooltip_and_image(app, &app.history.items[index], &alt);
+    unsafe {
+        alt.setTag(index as isize);
+        alt.setKeyEquivalentModifierMask(NSEventModifierFlags::Option);
+        alt.setAlternate(true);
+        menu.addItem(&alt);
+    }
 }
 
 fn choice_menu<T: PartialEq>(
@@ -600,7 +672,7 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
                     9 => "0".to_string(),
                     _ => String::new(),
                 };
-                menu.addItem(&history_item(mtm, app, i, &key));
+                add_history_item(&menu, mtm, app, i, &key);
             }
             let fs = app.config.folder_size;
             let mut start = inline;
@@ -611,12 +683,22 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
                 let sub = NSMenu::new(mtm);
                 sub.setAutoenablesItems(false);
                 for i in start..end {
-                    sub.addItem(&history_item(mtm, app, i, ""));
+                    add_history_item(&sub, mtm, app, i, "");
                 }
                 folder.setSubmenu(Some(&sub));
                 menu.addItem(&folder);
                 start = end;
             }
+        }
+
+        if app.history.items.iter().any(|e| matches!(e, Entry::Rich(_))) {
+            let hint = if app.config.paste_plain_by_default {
+                "Hold ⌥ to paste with formatting"
+            } else {
+                "Hold ⌥ to paste as plain text"
+            };
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            menu.addItem(&item(mtm, hint, None, "", ctrl));
         }
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -653,6 +735,7 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
         ));
         pm.addItem(&NSMenuItem::separatorItem(mtm));
         pm.addItem(&toggle_item(mtm, app, "Paste After Selecting", cfg.paste_on_select, sel!(togglePaste:)));
+        pm.addItem(&toggle_item(mtm, app, "Paste as Plain Text (hold ⌥ for formatting)", cfg.paste_plain_by_default, sel!(togglePlain:)));
         pm.addItem(&toggle_item(mtm, app, "Keep Images", cfg.capture_images, sel!(toggleImages:)));
         pm.addItem(&toggle_item(mtm, app, "Remember History After Quit", cfg.persist_history, sel!(togglePersist:)));
         pm.addItem(&toggle_item(mtm, app, "Ignore Passwords (Concealed Items)", cfg.ignore_concealed, sel!(toggleConcealed:)));

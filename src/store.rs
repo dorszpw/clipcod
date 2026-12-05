@@ -35,6 +35,9 @@ pub struct Config {
     pub capture_images: bool,
     /// Images larger than this (in MB of PNG/TIFF data) are skipped.
     pub max_image_mb: usize,
+    /// Picking an entry pastes plain text; hold Option to paste with formatting.
+    /// When false it is the other way round.
+    pub paste_plain_by_default: bool,
 }
 
 impl Default for Config {
@@ -50,6 +53,7 @@ impl Default for Config {
             ignore_concealed: true,
             capture_images: true,
             max_image_mb: 20,
+            paste_plain_by_default: true,
         }
     }
 }
@@ -151,12 +155,67 @@ impl ImageEntry {
     }
 }
 
+/// Text that was copied with formatting. The formatted versions live as files in images/.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct RichEntry {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtf: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
+}
+
+impl RichEntry {
+    pub fn rtf_path(&self) -> Option<PathBuf> {
+        self.rtf.as_ref().map(|f| images_dir().join(f))
+    }
+    pub fn html_path(&self) -> Option<PathBuf> {
+        self.html.as_ref().map(|f| images_dir().join(f))
+    }
+}
+
 /// A history entry. Untagged so old history files (plain strings) still load.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Entry {
     Text(String),
+    Rich(RichEntry),
     Image(ImageEntry),
+}
+
+impl Entry {
+    /// The plain text of a text entry (formatted or not).
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Entry::Text(t) => Some(t),
+            Entry::Rich(r) => Some(&r.text),
+            Entry::Image(_) => None,
+        }
+    }
+
+    /// Files in images/ that this entry needs.
+    pub fn files(&self) -> Vec<&str> {
+        match self {
+            Entry::Text(_) => vec![],
+            Entry::Rich(r) => r.rtf.iter().chain(r.html.iter()).map(|s| s.as_str()).collect(),
+            Entry::Image(i) => vec![i.file.as_str()],
+        }
+    }
+}
+
+/// Store an arbitrary blob (formatted text) under a content-hash name; returns the file name.
+pub fn store_blob(data: &[u8], ext: &str) -> Option<String> {
+    let mut h = DefaultHasher::new();
+    data.hash(&mut h);
+    let file = format!("{:016x}-{}.{ext}", h.finish(), data.len());
+    let path = images_dir().join(&file);
+    if !path.exists() {
+        if let Err(e) = write_private(&path, data) {
+            eprintln!("clipcod: could not save formatted text: {e}");
+            return None;
+        }
+    }
+    Some(file)
 }
 
 /// Write image bytes to images/ under a content-hash name and return the entry.
@@ -196,8 +255,22 @@ impl History {
         // Drop image entries whose file has gone missing.
         items.retain(|e| match e {
             Entry::Image(img) => img.path().exists(),
-            Entry::Text(_) => true,
+            _ => true,
         });
+        // Drop formatted versions whose file has gone missing (plain text survives).
+        for e in items.iter_mut() {
+            if let Entry::Rich(r) = e {
+                if r.rtf_path().is_some_and(|p| !p.exists()) {
+                    r.rtf = None;
+                }
+                if r.html_path().is_some_and(|p| !p.exists()) {
+                    r.html = None;
+                }
+                if r.rtf.is_none() && r.html.is_none() {
+                    *e = Entry::Text(std::mem::take(&mut r.text));
+                }
+            }
+        }
         History { items }
     }
 
@@ -216,7 +289,7 @@ impl History {
 
     /// Put `entry` on top. Returns true if history changed.
     pub fn push(&mut self, entry: Entry, max: usize) -> bool {
-        if let Entry::Text(t) = &entry {
+        if let Some(t) = entry.text() {
             if t.is_empty() || t.len() > MAX_ITEM_BYTES {
                 return false;
             }
@@ -224,7 +297,12 @@ impl History {
         if self.items.first() == Some(&entry) {
             return false;
         }
-        self.items.retain(|e| e != &entry);
+        // Same text copied again (with or without formatting) replaces the old entry.
+        let new_text = entry.text().map(str::to_owned);
+        self.items.retain(|e| match (&new_text, e.text()) {
+            (Some(n), Some(t)) => n != t,
+            _ => e != &entry,
+        });
         self.items.insert(0, entry);
         self.items.truncate(max);
         true
@@ -243,10 +321,7 @@ impl History {
         let keep: HashSet<&str> = self
             .items
             .iter()
-            .filter_map(|e| match e {
-                Entry::Image(i) => Some(i.file.as_str()),
-                _ => None,
-            })
+            .flat_map(|e| e.files())
             .collect();
         if let Ok(dir) = fs::read_dir(images_dir()) {
             for f in dir.flatten() {
@@ -334,6 +409,21 @@ mod tests {
         let json = serde_json::to_string(&HistoryFile { items: vec![t("a"), img.clone()] }).unwrap();
         let back: HistoryFile = serde_json::from_str(&json).unwrap();
         assert_eq!(back.items, vec![t("a"), img]);
+
+        let rich = Entry::Rich(RichEntry { text: "b".into(), rtf: Some("r.rtf".into()), html: None });
+        let json = serde_json::to_string(&HistoryFile { items: vec![rich.clone()] }).unwrap();
+        let back: HistoryFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.items, vec![rich]);
+    }
+
+    #[test]
+    fn same_text_replaces_formatted_or_plain() {
+        let mut h = History::default();
+        let rich = Entry::Rich(RichEntry { text: "a".into(), rtf: Some("r.rtf".into()), html: None });
+        h.push(t("a"), 5);
+        h.push(t("b"), 5);
+        assert!(h.push(rich.clone(), 5));
+        assert_eq!(h.items, vec![rich, t("b")]);
     }
 
     #[test]
