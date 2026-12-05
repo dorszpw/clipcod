@@ -1,0 +1,83 @@
+name: Release
+
+# Manual run: Actions → Release → Run workflow.
+# Builds a universal (Apple Silicon + Intel) Clipcod.app, wraps it in a .dmg and
+# publishes a GitHub release tagged v<version from Cargo.toml>.
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "Create the release as a draft (publish it by hand later)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: |
+          VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Stop if this version is already released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
+            echo "::error::Release v${{ steps.version.outputs.version }} already exists. Bump the version in Cargo.toml first."
+            exit 1
+          fi
+
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test
+        run: cargo test
+
+      - name: Build universal .dmg
+        run: scripts/dmg.sh
+
+      - name: Check the app
+        run: |
+          lipo -archs target/Clipcod.app/Contents/MacOS/clipcod
+          codesign --verify --verbose target/Clipcod.app
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cat > notes.md <<NOTES
+          **Install:** open \`Clipcod-$VERSION.dmg\` and drag Clipcod into Applications. Universal build (Apple Silicon and Intel), macOS 11+.
+
+          The app is not notarized, so macOS blocks the first launch: open it once, then System Settings → Privacy & Security → "Open Anyway". Pasting needs Accessibility permission; after updating, remove Clipcod from that list and grant it again.
+          NOTES
+          DRAFT=""
+          if [ "${{ inputs.draft }}" = "true" ]; then DRAFT="--draft"; fi
+          gh release create "v$VERSION" "target/Clipcod-$VERSION.dmg" \
+            --target "$GITHUB_SHA" \
+            --title "Clipcod $VERSION" \
+            --notes-file notes.md \
+            --generate-notes \
+            $DRAFT

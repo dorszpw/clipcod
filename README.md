@@ -36,6 +36,11 @@ Open it once, then go to System Settings → Privacy & Security and click "Open 
 
     xattr -dr com.apple.quarantine /Applications/Clipcod.app
 
-## Make a release build
+## Publish a release (GitHub Actions)
+Bump `version` in Cargo.toml, merge to main, then run **Actions → Release → Run workflow**.
+It tests, builds the universal .dmg on a macOS runner and publishes release `v<version>` with the .dmg attached.
+It refuses to run if that version is already released.
+
+## Make a release build locally
 
     scripts/dmg.sh   # builds target/Clipcod-<version>.dmg (needs: rustup target add aarch64-apple-darwin x86_64-apple-darwin)
