@@ -2,7 +2,7 @@
 
 A small macOS menu bar clipboard history manager written in Rust, inspired by how Clipmenu works.
 
-## Features (v0.1)
+## Features
 - Menu bar icon with your clipboard history: text and images (PNG/TIFF, e.g. screenshots), newest first, duplicates collapse.
 - Formatted text (RTF/HTML) is kept, but picking an entry pastes plain text by default. Hold ⌥ while choosing
   (click, Return or its number key) to paste with the original formatting. Preferences can flip the default.
