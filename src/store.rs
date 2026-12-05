@@ -38,6 +38,10 @@ pub struct Config {
     /// Picking an entry pastes plain text; hold Option to paste with formatting.
     /// When false it is the other way round.
     pub paste_plain_by_default: bool,
+    /// Delete clips older than this many days. 0 keeps them until they are pushed out.
+    pub max_age_days: u32,
+    /// Keep the Clipcod data folder out of Time Machine backups.
+    pub exclude_from_backups: bool,
 }
 
 impl Default for Config {
@@ -54,6 +58,8 @@ impl Default for Config {
             capture_images: true,
             max_image_mb: 20,
             paste_plain_by_default: true,
+            max_age_days: 7,
+            exclude_from_backups: true,
         }
     }
 }
@@ -65,6 +71,7 @@ impl Config {
         self.folder_size = self.folder_size.clamp(1, 100);
         self.title_length = self.title_length.clamp(5, 200);
         self.max_image_mb = self.max_image_mb.clamp(1, 500);
+        self.max_age_days = self.max_age_days.min(3650);
     }
 }
 
@@ -85,10 +92,30 @@ pub fn images_dir() -> PathBuf {
     data_dir().join("images")
 }
 
+/// Create the data folders if needed and make them readable by the current user only.
+pub fn secure_dirs() {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in [data_dir(), images_dir()] {
+        if fs::create_dir_all(&dir).is_ok() {
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        if !dir.exists() {
+            fs::create_dir_all(dir)?;
+            secure_dirs();
+        }
     }
     let tmp = path.with_extension("tmp");
     {
@@ -237,25 +264,46 @@ pub fn store_image(data: &[u8], kind: ImageKind, width: usize, height: usize) ->
 #[derive(Serialize, Deserialize, Default)]
 struct HistoryFile {
     items: Vec<Entry>,
+    /// When each item was copied (unix seconds), same order as `items`.
+    /// Missing in files from older versions; those items count as copied at load time.
+    #[serde(default)]
+    added: Vec<u64>,
 }
 
 /// Clipboard history, newest first, without duplicates.
+/// `added[i]` is when `items[i]` was copied; only `History` methods change either.
 #[derive(Default)]
 pub struct History {
     pub items: Vec<Entry>,
+    added: Vec<u64>,
 }
 
 impl History {
     pub fn load() -> History {
-        let mut items = fs::read(history_path())
+        let file = fs::read(history_path())
             .ok()
             .and_then(|b| serde_json::from_slice::<HistoryFile>(&b).ok())
-            .map(|h| h.items)
             .unwrap_or_default();
+        let now = now_secs();
+        let mut items = file.items;
+        let mut added = file.added;
+        added.resize(items.len(), now);
         // Drop image entries whose file has gone missing.
-        items.retain(|e| match e {
-            Entry::Image(img) => img.path().exists(),
-            _ => true,
+        let keep: Vec<bool> = items
+            .iter()
+            .map(|e| match e {
+                Entry::Image(img) => img.path().exists(),
+                _ => true,
+            })
+            .collect();
+        let (mut i, mut j) = (0, 0);
+        items.retain(|_| {
+            i += 1;
+            keep[i - 1]
+        });
+        added.retain(|_| {
+            j += 1;
+            keep[j - 1]
         });
         // Drop formatted versions whose file has gone missing (plain text survives).
         for e in items.iter_mut() {
@@ -271,11 +319,11 @@ impl History {
                 }
             }
         }
-        History { items }
+        History { items, added }
     }
 
     pub fn save(&self) {
-        let file = HistoryFile { items: self.items.clone() };
+        let file = HistoryFile { items: self.items.clone(), added: self.added.clone() };
         if let Ok(json) = serde_json::to_vec(&file) {
             if let Err(e) = write_private(&history_path(), &json) {
                 eprintln!("clipcod: could not save history: {e}");
@@ -295,25 +343,65 @@ impl History {
             }
         }
         if self.items.first() == Some(&entry) {
+            // Copied again: it counts as fresh for expiry.
+            self.added[0] = now_secs();
             return false;
         }
         // Same text copied again (with or without formatting) replaces the old entry.
         let new_text = entry.text().map(str::to_owned);
-        self.items.retain(|e| match (&new_text, e.text()) {
+        self.retain(|e, _| match (&new_text, e.text()) {
             (Some(n), Some(t)) => n != t,
             _ => e != &entry,
         });
         self.items.insert(0, entry);
-        self.items.truncate(max);
+        self.added.insert(0, now_secs());
+        self.truncate(max);
         true
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Entry, u64) -> bool) {
+        let flags: Vec<bool> = self.items.iter().zip(&self.added).map(|(e, &t)| keep(e, t)).collect();
+        let mut i = 0;
+        self.items.retain(|_| {
+            i += 1;
+            flags[i - 1]
+        });
+        let mut j = 0;
+        self.added.retain(|_| {
+            j += 1;
+            flags[j - 1]
+        });
     }
 
     pub fn truncate(&mut self, max: usize) {
         self.items.truncate(max);
+        self.added.truncate(max);
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.added.clear();
+    }
+
+    /// Remove one entry. Returns true if it existed.
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= self.items.len() {
+            return false;
+        }
+        self.items.remove(index);
+        self.added.remove(index);
+        true
+    }
+
+    /// Drop entries copied more than `days` days before `now`. Returns true if any went.
+    pub fn expire(&mut self, days: u32, now: u64) -> bool {
+        if days == 0 {
+            return false;
+        }
+        let cutoff = now.saturating_sub(days as u64 * 86_400);
+        let before = self.items.len();
+        self.retain(|_, t| t >= cutoff);
+        self.items.len() != before
     }
 
     /// Delete image files no longer referenced by history.
@@ -406,12 +494,12 @@ mod tests {
             height: 3,
             bytes: 10,
         });
-        let json = serde_json::to_string(&HistoryFile { items: vec![t("a"), img.clone()] }).unwrap();
+        let json = serde_json::to_string(&HistoryFile { items: vec![t("a"), img.clone()], added: vec![] }).unwrap();
         let back: HistoryFile = serde_json::from_str(&json).unwrap();
         assert_eq!(back.items, vec![t("a"), img]);
 
         let rich = Entry::Rich(RichEntry { text: "b".into(), rtf: Some("r.rtf".into()), html: None });
-        let json = serde_json::to_string(&HistoryFile { items: vec![rich.clone()] }).unwrap();
+        let json = serde_json::to_string(&HistoryFile { items: vec![rich.clone()], added: vec![] }).unwrap();
         let back: HistoryFile = serde_json::from_str(&json).unwrap();
         assert_eq!(back.items, vec![rich]);
     }
@@ -424,6 +512,30 @@ mod tests {
         h.push(t("b"), 5);
         assert!(h.push(rich.clone(), 5));
         assert_eq!(h.items, vec![rich, t("b")]);
+    }
+
+    #[test]
+    fn expire_and_remove_keep_times_in_step() {
+        let mut h = History::default();
+        h.push(t("old"), 10);
+        h.push(t("new"), 10);
+        h.added[1] = 1_000; // "old" copied long ago
+        let now = 100 * 86_400;
+        assert!(h.expire(7, now));
+        assert_eq!(h.items, vec![t("new")]);
+        assert_eq!(h.added.len(), 1);
+        assert!(!h.expire(0, now));
+        h.push(t("x"), 10);
+        assert!(h.remove(1));
+        assert_eq!(h.items, vec![t("x")]);
+        assert_eq!(h.added.len(), 1);
+        assert!(!h.remove(5));
+    }
+
+    #[test]
+    fn old_file_without_times_loads() {
+        let f: HistoryFile = serde_json::from_str(r#"{"items":["a"]}"#).unwrap();
+        assert!(f.added.is_empty());
     }
 
     #[test]

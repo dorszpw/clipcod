@@ -2,7 +2,7 @@
 
 A small macOS menu bar clipboard history manager written in Rust, inspired by how Clipmenu works.
 
-## Features (v0.1)
+## Features
 - Menu bar icon with your clipboard history: text and images (PNG/TIFF, e.g. screenshots), newest first, duplicates collapse.
 - Formatted text (RTF/HTML) is kept, but picking an entry pastes plain text by default. Hold ⌥ while choosing
   (click, Return or its number key) to paste with the original formatting. Preferences can flip the default.
@@ -10,10 +10,27 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
 - First N entries shown inline with number shortcuts 1–9, 0; older entries grouped in folders of 10.
 - Global hotkey (default ⇧⌘V) pops the history menu at the mouse pointer.
 - Picking an entry copies it and pastes it into the frontmost app (needs Accessibility permission).
-- History persists across restarts in `~/Library/Application Support/Clipcod/` (history.json plus images/, mode 0600).
+- History persists across restarts in `~/Library/Application Support/Clipcod/` (history.json plus images/).
+- Clips older than 7 days are deleted automatically (Preferences → Delete Clips After; 1–90 days or Never).
+- Hold ⌘ in the menu to delete a single entry.
 - Items marked concealed by password managers are skipped.
 - Preferences submenu: history size, inline count, hotkey, paste-after-select, persistence, password skipping.
   Everything else lives in `config.json` next to the history (Preferences → Open Config File…).
+
+## Security and privacy
+- **Where clips live:** only on this Mac, in `~/Library/Application Support/Clipcod/`. The folders are
+  readable only by your user (0700) and each file is created 0600. Clips are **not encrypted** by Clipcod.
+- **Turn on FileVault (recommended).** Without it, anyone with your laptop or its disk can read the clip
+  history (and the rest of your files). System Settings → Privacy & Security → FileVault.
+- **How long:** clips are deleted after 7 days by default, or sooner when newer copies push them past the
+  history size (default 50). Clear History removes everything, including stored images and formatting.
+  Turning off "Remember History After Quit" keeps history only in memory.
+- **Backups:** the data folder is excluded from Time Machine by default (Preferences → Keep History Out of Time Machine).
+- **Passwords:** copies that password managers mark as concealed or transient (the nspasteboard.org convention,
+  used by e.g. 1Password, Bitwarden, KeePassXC) are never stored. Copies from apps that don't mark them are.
+- **No network:** Clipcod makes no network connections and sends no telemetry. Clip contents are never logged.
+- **Permissions:** Accessibility is used only to press ⌘V after you pick an entry. The hotkey uses the system
+  hotkey API, so Clipcod does not see other keystrokes.
 
 ## Build
 Requires Xcode Command Line Tools and Rust (rustup).
@@ -27,7 +44,7 @@ so you may need to toggle it off and on after an update.
 
 ## Config keys
 `max_history`, `inline_items`, `folder_size`, `title_length`, `hotkey` (e.g. `"cmd+shift+v"`,
-`"ctrl+alt+KeyC"`), `paste_on_select`, `persist_history`, `ignore_concealed`, `capture_images`, `max_image_mb` (default 20), `paste_plain_by_default` (default true).
+`"ctrl+alt+KeyC"`), `paste_on_select`, `persist_history`, `ignore_concealed`, `capture_images`, `max_image_mb` (default 20), `paste_plain_by_default` (default true), `max_age_days` (default 7, 0 = never), `exclude_from_backups` (default true).
 
 ## Install from a release
 Download `Clipcod-<version>.dmg` from the GitHub Releases page, open it and drag Clipcod into Applications.
