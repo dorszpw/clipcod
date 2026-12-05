@@ -24,7 +24,10 @@ use objc2_app_kit::{
     NSPasteboardTypeHTML, NSPasteboardTypeRTF, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSRunningApplication, NSStatusBar,
     NSStatusItem, NSWorkspace,
 };
-use objc2_foundation::{NSData, NSDictionary, NSNumber, NSObjectProtocol, NSSize, NSString, NSTimer};
+use objc2_foundation::{
+    NSData, NSDictionary, NSNumber, NSObjectProtocol, NSSize, NSString, NSTimer, NSURL,
+    NSURLIsExcludedFromBackupKey,
+};
 
 use store::{Config, Entry, History, ImageKind};
 
@@ -35,6 +38,10 @@ const THUMB_H: f64 = 48.0;
 const POLL_INTERVAL: f64 = 0.5;
 const HISTORY_SIZES: &[usize] = &[10, 20, 50, 100, 200, 500];
 const INLINE_SIZES: &[usize] = &[0, 5, 10, 15, 20];
+/// "Delete Clips After" choices in days; 0 = never.
+const AGE_CHOICES: &[u32] = &[0, 1, 3, 7, 14, 30, 90];
+/// How often to look for expired clips, in seconds.
+const EXPIRE_CHECK_SECS: u64 = 60;
 const HOTKEYS: &[(&str, &str)] = &[
     ("cmd+shift+v", "⇧⌘V"),
     ("cmd+alt+v", "⌥⌘V"),
@@ -115,6 +122,7 @@ struct App {
     prev_app: Option<Retained<NSRunningApplication>>,
     /// Menu thumbnails keyed by image file name.
     thumbs: HashMap<String, Retained<NSImage>>,
+    last_expire_check: u64,
 }
 
 thread_local! {
@@ -139,6 +147,37 @@ define_class!(
         fn tick(&self, _timer: &NSTimer) {
             poll_pasteboard();
             poll_hotkey();
+            expire_old();
+        }
+
+        #[unsafe(method(deleteItem:))]
+        fn delete_item(&self, sender: &NSMenuItem) {
+            let removed = with_app(|app| {
+                let ok = app.history.remove(sender.tag() as usize);
+                if ok {
+                    history_changed(app);
+                }
+                ok
+            })
+            .unwrap_or(false);
+            if removed {
+                rebuild_status_menu();
+            }
+        }
+
+        #[unsafe(method(setMaxAge:))]
+        fn set_max_age(&self, sender: &NSMenuItem) {
+            update_config(|c| c.max_age_days = AGE_CHOICES[sender.tag() as usize]);
+            with_app(|a| a.last_expire_check = 0);
+            expire_old();
+        }
+
+        #[unsafe(method(toggleBackup:))]
+        fn toggle_backup(&self, _sender: &NSMenuItem) {
+            update_config(|c| c.exclude_from_backups = !c.exclude_from_backups);
+            if let Some(on) = with_app(|a| a.config.exclude_from_backups) {
+                set_backup_exclusion(on);
+            }
         }
 
         #[unsafe(method(pick:))]
@@ -292,6 +331,39 @@ fn poll_pasteboard() {
     .unwrap_or(false);
     if changed {
         rebuild_status_menu();
+    }
+}
+
+/// Remove clips older than the configured age (checked at most once a minute).
+fn expire_old() {
+    let changed = with_app(|app| {
+        let now = store::now_secs();
+        if now.saturating_sub(app.last_expire_check) < EXPIRE_CHECK_SECS {
+            return false;
+        }
+        app.last_expire_check = now;
+        let changed = app.history.expire(app.config.max_age_days, now);
+        if changed {
+            history_changed(app);
+        }
+        changed
+    })
+    .unwrap_or(false);
+    if changed {
+        rebuild_status_menu();
+    }
+}
+
+/// Mark (or unmark) the data folder as excluded from Time Machine backups.
+fn set_backup_exclusion(exclude: bool) {
+    unsafe {
+        let path = NSString::from_str(&store::data_dir().to_string_lossy());
+        let url = NSURL::fileURLWithPath(&path);
+        let value = NSNumber::new_bool(exclude);
+        let value: &AnyObject = &value;
+        if let Err(e) = url.setResourceValue_forKey_error(Some(value), NSURLIsExcludedFromBackupKey) {
+            eprintln!("clipcod: could not change backup exclusion: {e:?}");
+        }
     }
 }
 
@@ -608,7 +680,22 @@ fn text_tooltip_and_image(app: &App, entry: &Entry, it: &NSMenuItem) {
 fn add_history_item(menu: &NSMenu, mtm: MainThreadMarker, app: &App, index: usize, key: &str) {
     let main = history_item(mtm, app, index, key);
     unsafe { menu.addItem(&main) };
-    let Entry::Rich(r) = &app.history.items[index] else { return };
+
+    // ⌘ alternate: delete this entry.
+    let entry = &app.history.items[index];
+    let name = match entry {
+        Entry::Image(img) => store::image_title(img),
+        _ => store::menu_title(entry.text().unwrap_or_default(), app.config.title_length),
+    };
+    let del = item(mtm, &format!("Delete: {name}"), Some(sel!(deleteItem:)), key, &app.controller);
+    unsafe {
+        del.setTag(index as isize);
+        del.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
+        del.setAlternate(true);
+        menu.addItem(&del);
+    }
+
+    let Entry::Rich(r) = entry else { return };
     let suffix = if app.config.paste_plain_by_default { "  (with formatting)" } else { "  (plain text)" };
     let title = format!("{}{suffix}", store::menu_title(&r.text, app.config.title_length));
     let alt = item(mtm, &title, Some(sel!(pickAlt:)), key, &app.controller);
@@ -691,14 +778,17 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
             }
         }
 
-        if app.history.items.iter().any(|e| matches!(e, Entry::Rich(_))) {
-            let hint = if app.config.paste_plain_by_default {
-                "Hold ⌥ to paste with formatting"
-            } else {
-                "Hold ⌥ to paste as plain text"
-            };
+        if n > 0 {
             menu.addItem(&NSMenuItem::separatorItem(mtm));
-            menu.addItem(&item(mtm, hint, None, "", ctrl));
+            if app.history.items.iter().any(|e| matches!(e, Entry::Rich(_))) {
+                let hint = if app.config.paste_plain_by_default {
+                    "Hold ⌥ to paste with formatting"
+                } else {
+                    "Hold ⌥ to paste as plain text"
+                };
+                menu.addItem(&item(mtm, hint, None, "", ctrl));
+            }
+            menu.addItem(&item(mtm, "Hold ⌘ to delete an entry", None, "", ctrl));
         }
 
         menu.addItem(&NSMenuItem::separatorItem(mtm));
@@ -720,6 +810,15 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
             mtm, app, "Items Shown Inline", INLINE_SIZES, &cfg.inline_items,
             |n| format!("{n}"), sel!(setInline:),
         ));
+        pm.addItem(&choice_menu(
+            mtm, app, "Delete Clips After", AGE_CHOICES, &cfg.max_age_days,
+            |d| match d {
+                0 => "Never".to_string(),
+                1 => "1 day".to_string(),
+                d => format!("{d} days"),
+            },
+            sel!(setMaxAge:),
+        ));
         let hk_keys: Vec<&str> = HOTKEYS.iter().map(|h| h.0).collect();
         let hk_title = match &app.hotkey_error {
             Some(_) => "Hotkey (not registered!)".to_string(),
@@ -739,6 +838,7 @@ fn build_menu(app: &App, mtm: MainThreadMarker) -> Retained<NSMenu> {
         pm.addItem(&toggle_item(mtm, app, "Keep Images", cfg.capture_images, sel!(toggleImages:)));
         pm.addItem(&toggle_item(mtm, app, "Remember History After Quit", cfg.persist_history, sel!(togglePersist:)));
         pm.addItem(&toggle_item(mtm, app, "Ignore Passwords (Concealed Items)", cfg.ignore_concealed, sel!(toggleConcealed:)));
+        pm.addItem(&toggle_item(mtm, app, "Keep History Out of Time Machine", cfg.exclude_from_backups, sel!(toggleBackup:)));
         pm.addItem(&NSMenuItem::separatorItem(mtm));
         pm.addItem(&item(mtm, "Open Config File…", Some(sel!(openConfig:)), "", ctrl));
         pm.addItem(&item(mtm, "Reload Config File", Some(sel!(reloadConfig:)), "", ctrl));
@@ -767,7 +867,11 @@ fn main() {
     let nsapp = NSApplication::sharedApplication(mtm);
     nsapp.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
 
+    store::secure_dirs();
     let config = store::load_config();
+    if config.exclude_from_backups {
+        set_backup_exclusion(true);
+    }
     let history = if config.persist_history { History::load() } else { History::default() };
 
     let controller = Controller::new(mtm);
@@ -810,6 +914,7 @@ fn main() {
         hotkey_error: None,
         prev_app: None,
         thumbs: HashMap::new(),
+        last_expire_check: 0,
     };
     register_hotkey(&mut app);
     let wants_paste = app.config.paste_on_select;
@@ -817,6 +922,7 @@ fn main() {
 
     // Capture whatever is on the clipboard right now as the first entry.
     with_app(|a| a.last_change = -1);
+    expire_old();
     poll_pasteboard();
     rebuild_status_menu();
 
