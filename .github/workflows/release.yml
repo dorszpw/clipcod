@@ -3,9 +3,20 @@ name: Release
 # Manual run: Actions → Release → Run workflow.
 # Builds a universal (Apple Silicon + Intel) Clipcod.app, wraps it in a .dmg and
 # publishes a GitHub release tagged v<version from Cargo.toml>.
+#
+# GitHub evaluates run-name before any job runs, so it can only show inputs, not a
+# value read from Cargo.toml. Type the version in the "version" box to have it in
+# the run list (the run fails if it doesn't match Cargo.toml). Either way the job
+# name and the run summary show the version that was built.
+run-name: "Release ${{ inputs.version && format('v{0}', inputs.version) || format('from {0}', github.ref_name) }}${{ inputs.draft && ' (draft)' || '' }}"
+
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: "Version you expect to release, e.g. 0.3.0 (optional; must match Cargo.toml)"
+        type: string
+        required: false
       draft:
         description: "Create the release as a draft (publish it by hand later)"
         type: boolean
@@ -19,26 +30,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: macos-latest
+  version:
+    name: Read version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Read version
-        id: version
+      - name: Read version from Cargo.toml
+        id: read
+        env:
+          EXPECTED: ${{ inputs.version }}
         run: |
           VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Version: $VERSION"
+          echo "Cargo.toml version: $VERSION"
+          EXPECTED="${EXPECTED#v}"
+          if [ -n "$EXPECTED" ] && [ "$EXPECTED" != "$VERSION" ]; then
+            echo "::error::You asked for $EXPECTED but Cargo.toml says $VERSION."
+            exit 1
+          fi
 
       - name: Stop if this version is already released
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.read.outputs.version }}
         run: |
-          if gh release view "v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
-            echo "::error::Release v${{ steps.version.outputs.version }} already exists. Bump the version in Cargo.toml first."
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release v$VERSION already exists. Bump the version in Cargo.toml first."
             exit 1
           fi
+
+  release:
+    name: Release v${{ needs.version.outputs.version }}
+    needs: version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Install Rust targets
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -53,25 +84,27 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Test
-        run: cargo test
+        run: cargo test --locked
 
-      - name: Build universal .dmg
+      - name: Build universal .dmg (includes license notices)
         run: scripts/dmg.sh
 
       - name: Check the app
         run: |
           lipo -archs target/Clipcod.app/Contents/MacOS/clipcod
           codesign --verify --verbose target/Clipcod.app
+          test -s target/Clipcod.app/Contents/Resources/THIRD_PARTY_LICENSES.txt
 
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           cat > notes.md <<NOTES
           **Install:** open \`Clipcod-$VERSION.dmg\` and drag Clipcod into Applications. Universal build (Apple Silicon and Intel), macOS 11+.
 
           The app is not notarized, so macOS blocks the first launch: open it once, then System Settings → Privacy & Security → "Open Anyway". Pasting needs Accessibility permission; after updating, remove Clipcod from that list and grant it again.
+
+          License notices for bundled third-party code are in THIRD_PARTY_LICENSES.txt on the disk image and inside the app.
           NOTES
           DRAFT=""
           if [ "${{ inputs.draft }}" = "true" ]; then DRAFT="--draft"; fi
@@ -81,3 +114,26 @@ jobs:
             --notes-file notes.md \
             --generate-notes \
             $DRAFT
+
+      - name: Summary
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DMG="target/Clipcod-$VERSION.dmg"
+          URL=$(gh release view "v$VERSION" --json url -q .url 2>/dev/null || echo "not created")
+          {
+            echo "## Clipcod v$VERSION"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Version | \`$VERSION\` |"
+            echo "| Commit | \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\` |"
+            echo "| Draft | ${{ inputs.draft }} |"
+            echo "| Release | $URL |"
+            if [ -f "$DMG" ]; then
+              echo "| Disk image | \`$(basename "$DMG")\`, $(du -h "$DMG" | cut -f1 | xargs) |"
+              echo "| SHA-256 | \`$(shasum -a 256 "$DMG" | cut -d' ' -f1)\` |"
+              echo "| Architectures | $(lipo -archs target/Clipcod.app/Contents/MacOS/clipcod) |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

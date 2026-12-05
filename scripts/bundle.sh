@@ -52,6 +52,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 sed -i '' "s/__VERSION__/$VERSION/" "$APP/Contents/Info.plist"
 
+# License notices for Clipcod and everything compiled into it.
+mkdir -p "$APP/Contents/Resources"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
+python3 scripts/third_party_licenses.py "$APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
+
 # Ad-hoc signature so macOS can remember the Accessibility permission.
 codesign --force --sign - --identifier local.clipcod "$APP"
 echo "Built $APP"
