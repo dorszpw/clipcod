@@ -4,6 +4,8 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
 
 ## Features (v0.1)
 - Menu bar icon with your clipboard history: text and images (PNG/TIFF, e.g. screenshots), newest first, duplicates collapse.
+- Formatted text (RTF/HTML) is kept, but picking an entry pastes plain text by default. Hold ⌥ while choosing
+  (click, Return or its number key) to paste with the original formatting. Preferences can flip the default.
 - Images show as thumbnails with their size; picking one puts the image back on the clipboard.
 - First N entries shown inline with number shortcuts 1–9, 0; older entries grouped in folders of 10.
 - Global hotkey (default ⇧⌘V) pops the history menu at the mouse pointer.
@@ -25,7 +27,7 @@ so you may need to toggle it off and on after an update.
 
 ## Config keys
 `max_history`, `inline_items`, `folder_size`, `title_length`, `hotkey` (e.g. `"cmd+shift+v"`,
-`"ctrl+alt+KeyC"`), `paste_on_select`, `persist_history`, `ignore_concealed`, `capture_images`, `max_image_mb` (default 20).
+`"ctrl+alt+KeyC"`), `paste_on_select`, `persist_history`, `ignore_concealed`, `capture_images`, `max_image_mb` (default 20), `paste_plain_by_default` (default true).
 
 ## Install from a release
 Download `Clipcod-<version>.dmg` from the GitHub Releases page, open it and drag Clipcod into Applications.
