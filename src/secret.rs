@@ -50,6 +50,20 @@ impl Reason {
     }
 }
 
+/// Menu title for a hidden entry: its first character, then bullets, then what it looks
+/// like, e.g. "g•••••••  GitHub token". Always 8 characters before the label so the title
+/// does not give away the length. Private keys all start with "-----", so they get bullets only.
+pub fn masked_title(text: &str, reason: Reason) -> String {
+    let first = match reason {
+        Reason::PrivateKey => None,
+        _ => text.trim().chars().next(),
+    };
+    match first {
+        Some(c) => format!("{c}•••••••  {}", reason.label()),
+        None => format!("••••••••  {}", reason.label()),
+    }
+}
+
 /// Clips longer than this are never checked (a private key or JWT is far smaller).
 const MAX_SCAN_BYTES: usize = 16 * 1024;
 
@@ -792,6 +806,22 @@ mod tests {
         assert!(!is_concealed_type(
             ["public.utf8-plain-text", "public.rtf"].into_iter()
         ));
+    }
+
+    #[test]
+    fn masked_titles_show_only_the_first_character() {
+        assert_eq!(
+            masked_title("  x9$Kq2!vLm#8Pz\n", Reason::Password),
+            "x•••••••  password"
+        );
+        assert_eq!(
+            masked_title("Tr0ub4dor&3x!-and-much-longer", Reason::Concealed),
+            "T•••••••  concealed"
+        );
+        assert_eq!(
+            masked_title(&pem("RSA", "MIIE"), Reason::PrivateKey),
+            "••••••••  private key"
+        );
     }
 
     #[test]

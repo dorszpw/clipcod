@@ -14,7 +14,8 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
 - Clips older than 7 days are deleted automatically (Preferences → Delete Clips After; 1–90 days or Never).
 - Hold ⌘ in the menu to delete a single entry.
 - Items marked concealed by password managers are skipped.
-- Entries that look like passwords or API keys show as `••••••••` with what they look like (e.g. "GitHub token").
+- Entries that look like passwords or API keys show as their first character and bullets, plus what they look like
+  (e.g. `g•••••••  GitHub token`).
   Hold ⌃ in the menu to see the real text; picking a hidden entry still pastes the real value.
 - Preferences submenu: history size, inline count, hotkey, paste-after-select, persistence, password skipping,
   masking.

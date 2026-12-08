@@ -50,8 +50,6 @@ const HOTKEYS: &[(&str, &str)] = &[
     ("ctrl+shift+v", "⌃⇧V"),
     ("cmd+shift+c", "⇧⌘C"),
 ];
-/// Shown instead of a hidden entry's text; fixed length so it does not give away the size.
-const MASK: &str = "••••••••";
 
 // ---------------------------------------------------------------------------
 // Quartz / Accessibility bits not covered by objc2 crates
@@ -669,7 +667,8 @@ fn mask_reason(app: &App, index: usize) -> Option<secret::Reason> {
 /// The menu title of entry `index`: its text, or bullets if it is hidden.
 fn entry_title(app: &App, index: usize, hidden: Option<secret::Reason>) -> String {
     if let Some(reason) = hidden {
-        return format!("{MASK}  {}", reason.label());
+        let text = app.history.items[index].text().unwrap_or_default();
+        return secret::masked_title(text, reason);
     }
     match &app.history.items[index] {
         Entry::Text(text) => store::menu_title(text, app.config.title_length),
