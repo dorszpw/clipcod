@@ -50,18 +50,80 @@ impl Reason {
     }
 }
 
-/// Menu title for a hidden entry: its first character, then bullets, then what it looks
-/// like, e.g. "g•••••••  GitHub token". Always 8 characters before the label so the title
-/// does not give away the length. Private keys all start with "-----", so they get bullets only.
+/// Menu title for a hidden entry: one telling character, then bullets, then what it looks
+/// like, e.g. "x•••••••  GitHub token". Always 8 characters before the label so the title
+/// does not give away the length. For a known key format the character comes after the
+/// fixed prefix (which every key of that kind shares); private keys get bullets only.
 pub fn masked_title(text: &str, reason: Reason) -> String {
     let first = match reason {
         Reason::PrivateKey => None,
+        Reason::Token(_) => token_body(text).chars().next(),
         _ => text.trim().chars().next(),
     };
     match first {
         Some(c) => format!("{c}•••••••  {}", reason.label()),
         None => format!("••••••••  {}", reason.label()),
     }
+}
+
+/// Fixed prefixes of the known formats, longest first where one extends another.
+const TOKEN_PREFIXES: &[&str] = &[
+    "sk-ant-api03-",
+    "sk-ant-admin01-",
+    "sk-ant-",
+    "sk-proj-",
+    "sk-svcacct-",
+    "sk-admin-",
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "AKIA",
+    "ASIA",
+    "xoxa-",
+    "xoxb-",
+    "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "sk_live_",
+    "rk_live_",
+    "pk_live_",
+    "sk_test_",
+    "rk_test_",
+    "AIza",
+    "npm_",
+    "glpat-",
+    "SK",
+    "SG.",
+    "dop_v1_",
+    "doo_v1_",
+    "dor_v1_",
+    "hf_",
+];
+
+/// The part of a recognised key that differs between keys: without "Bearer ", a
+/// `NAME=` in front and the format's fixed prefix. For a JWT, whose header and payload
+/// start alike, the signature.
+fn token_body(text: &str) -> &str {
+    let mut t = text.trim();
+    if let Some(rest) = t.strip_prefix("Bearer ") {
+        t = rest.trim_start();
+    }
+    if let Some((name, value)) = t.split_once('=') {
+        if is_env_name(name) {
+            t = value.trim_matches(['"', '\'']);
+        }
+    }
+    if is_jwt(t) {
+        return t.rsplit('.').next().unwrap_or_default();
+    }
+    TOKEN_PREFIXES
+        .iter()
+        .find_map(|p| t.strip_prefix(p))
+        .unwrap_or(t)
 }
 
 /// Clips longer than this are never checked (a private key or JWT is far smaller).
@@ -809,7 +871,7 @@ mod tests {
     }
 
     #[test]
-    fn masked_titles_show_only_the_first_character() {
+    fn masked_titles_show_one_telling_character() {
         assert_eq!(
             masked_title("  x9$Kq2!vLm#8Pz\n", Reason::Password),
             "x•••••••  password"
@@ -817,6 +879,42 @@ mod tests {
         assert_eq!(
             masked_title("Tr0ub4dor&3x!-and-much-longer", Reason::Concealed),
             "T•••••••  concealed"
+        );
+        // Known formats: the character after the shared prefix.
+        let gh = fake("ghp", "_xAb3dEf6hIj9kLmN0pQrStUvWxYz12345678");
+        assert_eq!(
+            masked_title(&gh, looks_secret(&gh).unwrap()),
+            "x•••••••  GitHub token"
+        );
+        let ant = fake("sk-ant-api03", "-QbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+        assert_eq!(
+            masked_title(&ant, looks_secret(&ant).unwrap()),
+            "Q•••••••  Anthropic key"
+        );
+        let proj = fake("sk-proj", "-Zb3dEf6hIj9kLmN0pQrStUvWxYz1234567890");
+        assert_eq!(
+            masked_title(&proj, looks_secret(&proj).unwrap()),
+            "Z•••••••  OpenAI key"
+        );
+        let env = fake("AWS_ACCESS_KEY_ID=\"AKI", "AJOSFODNN7EXAMPLE\"");
+        assert_eq!(
+            masked_title(&env, looks_secret(&env).unwrap()),
+            "J•••••••  AWS key"
+        );
+        let bearer = fake("Bearer sk_", "live_74eC39HqLyjWDarjtT1zdp7d");
+        assert_eq!(
+            masked_title(&bearer, looks_secret(&bearer).unwrap()),
+            "7•••••••  Stripe key"
+        );
+        let jwt = [
+            fake("eyJ", "hbGciOiJIUzI1NiJ9"),
+            fake("eyJ", "zdWIiOiIxMjM0NTY3ODkwIn0"),
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c".into(),
+        ]
+        .join(".");
+        assert_eq!(
+            masked_title(&jwt, looks_secret(&jwt).unwrap()),
+            "S•••••••  JWT"
         );
         assert_eq!(
             masked_title(&pem("RSA", "MIIE"), Reason::PrivateKey),
