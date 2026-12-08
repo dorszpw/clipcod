@@ -14,7 +14,10 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
 - Clips older than 7 days are deleted automatically (Preferences → Delete Clips After; 1–90 days or Never).
 - Hold ⌘ in the menu to delete a single entry.
 - Items marked concealed by password managers are skipped.
-- Preferences submenu: history size, inline count, hotkey, paste-after-select, persistence, password skipping.
+- Entries that look like passwords or API keys show as `••••••••` with what they look like (e.g. "GitHub token").
+  Hold ⌃ in the menu to see the real text; picking a hidden entry still pastes the real value.
+- Preferences submenu: history size, inline count, hotkey, paste-after-select, persistence, password skipping,
+  masking.
   Everything else lives in `config.json` next to the history (Preferences → Open Config File…).
 
 ## Security and privacy
@@ -28,6 +31,12 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
 - **Backups:** the data folder is excluded from Time Machine by default (Preferences → Keep History Out of Time Machine).
 - **Passwords:** copies that password managers mark as concealed or transient (the nspasteboard.org convention,
   used by e.g. 1Password, Bitwarden, KeePassXC) are never stored. Copies from apps that don't mark them are.
+  If you turn skipping off, those copies are kept but always shown masked.
+- **Masking:** with "Mask Passwords and API Keys" on (the default), the menu hides entries that look like
+  secrets: known key formats (GitHub, GitLab, AWS, OpenAI, Anthropic, Stripe, Slack, Google, npm, Twilio,
+  SendGrid, DigitalOcean, Hugging Face, JWTs, private key blocks) and short random-looking passwords.
+  Detection is deliberately cautious, so some secrets (e.g. passwords made of words) stay visible.
+  Masking only changes what the menu shows; the history file still holds the real text.
 - **No network:** Clipcod makes no network connections and sends no telemetry. Clip contents are never logged.
 - **Permissions:** Accessibility is used only to press ⌘V after you pick an entry. The hotkey uses the system
   hotkey API, so Clipcod does not see other keystrokes.
@@ -44,7 +53,7 @@ so you may need to toggle it off and on after an update.
 
 ## Config keys
 `max_history`, `inline_items`, `folder_size`, `title_length`, `hotkey` (e.g. `"cmd+shift+v"`,
-`"ctrl+alt+KeyC"`), `paste_on_select`, `persist_history`, `ignore_concealed`, `capture_images`, `max_image_mb` (default 20), `paste_plain_by_default` (default true), `max_age_days` (default 7, 0 = never), `exclude_from_backups` (default true).
+`"ctrl+alt+KeyC"`), `paste_on_select`, `persist_history`, `ignore_concealed`, `capture_images`, `max_image_mb` (default 20), `paste_plain_by_default` (default true), `max_age_days` (default 7, 0 = never), `exclude_from_backups` (default true), `mask_secrets` (default true).
 
 ## Install from a release
 Download `Clipcod-<version>.dmg` from the GitHub Releases page, open it and drag Clipcod into Applications.

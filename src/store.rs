@@ -42,6 +42,8 @@ pub struct Config {
     pub max_age_days: u32,
     /// Keep the Clipcod data folder out of Time Machine backups.
     pub exclude_from_backups: bool,
+    /// Show entries that look like passwords or API keys as bullets in the menu.
+    pub mask_secrets: bool,
 }
 
 impl Default for Config {
@@ -60,6 +62,7 @@ impl Default for Config {
             paste_plain_by_default: true,
             max_age_days: 7,
             exclude_from_backups: true,
+            mask_secrets: true,
         }
     }
 }
@@ -284,14 +287,20 @@ struct HistoryFile {
     /// Missing in files from older versions; those items count as copied at load time.
     #[serde(default)]
     added: Vec<u64>,
+    /// Whether the app that copied each item marked it as concealed (a password manager).
+    /// Missing in files from older versions; those items count as not concealed.
+    #[serde(default)]
+    concealed: Vec<bool>,
 }
 
 /// Clipboard history, newest first, without duplicates.
-/// `added[i]` is when `items[i]` was copied; only `History` methods change either.
+/// `added[i]` is when `items[i]` was copied and `concealed[i]` whether it came marked as
+/// concealed; only `History` methods change any of them.
 #[derive(Default)]
 pub struct History {
     pub items: Vec<Entry>,
     added: Vec<u64>,
+    concealed: Vec<bool>,
 }
 
 impl History {
@@ -304,6 +313,8 @@ impl History {
         let mut items = file.items;
         let mut added = file.added;
         added.resize(items.len(), now);
+        let mut concealed = file.concealed;
+        concealed.resize(items.len(), false);
         // Drop image entries whose file has gone missing.
         let keep: Vec<bool> = items
             .iter()
@@ -312,7 +323,7 @@ impl History {
                 _ => true,
             })
             .collect();
-        let (mut i, mut j) = (0, 0);
+        let (mut i, mut j, mut k) = (0, 0, 0);
         items.retain(|_| {
             i += 1;
             keep[i - 1]
@@ -320,6 +331,10 @@ impl History {
         added.retain(|_| {
             j += 1;
             keep[j - 1]
+        });
+        concealed.retain(|_| {
+            k += 1;
+            keep[k - 1]
         });
         // Drop formatted versions whose file has gone missing (plain text survives).
         for e in items.iter_mut() {
@@ -335,13 +350,18 @@ impl History {
                 }
             }
         }
-        History { items, added }
+        History {
+            items,
+            added,
+            concealed,
+        }
     }
 
     pub fn save(&self) {
         let file = HistoryFile {
             items: self.items.clone(),
             added: self.added.clone(),
+            concealed: self.concealed.clone(),
         };
         if let Ok(json) = serde_json::to_vec(&file) {
             if let Err(e) = write_private(&history_path(), &json) {
@@ -355,7 +375,14 @@ impl History {
     }
 
     /// Put `entry` on top. Returns true if history changed.
+    #[cfg(test)]
     pub fn push(&mut self, entry: Entry, max: usize) -> bool {
+        self.push_flagged(entry, false, max)
+    }
+
+    /// Put `entry` on top, remembering whether it came marked as concealed. An entry that
+    /// was concealed once stays concealed when the same text is copied again.
+    pub fn push_flagged(&mut self, entry: Entry, concealed: bool, max: usize) -> bool {
         if let Some(t) = entry.text() {
             if t.is_empty() || t.len() > MAX_ITEM_BYTES {
                 return false;
@@ -364,26 +391,42 @@ impl History {
         if self.items.first() == Some(&entry) {
             // Copied again: it counts as fresh for expiry.
             self.added[0] = now_secs();
+            if concealed && !self.concealed[0] {
+                self.concealed[0] = true;
+                return true;
+            }
             return false;
         }
         // Same text copied again (with or without formatting) replaces the old entry.
         let new_text = entry.text().map(str::to_owned);
-        self.retain(|e, _| match (&new_text, e.text()) {
-            (Some(n), Some(t)) => n != t,
-            _ => e != &entry,
+        let mut was_concealed = false;
+        self.retain(|e, _, c| {
+            let keep = match (&new_text, e.text()) {
+                (Some(n), Some(t)) => n != t,
+                _ => e != &entry,
+            };
+            was_concealed |= !keep && c;
+            keep
         });
         self.items.insert(0, entry);
         self.added.insert(0, now_secs());
+        self.concealed.insert(0, concealed || was_concealed);
         self.truncate(max);
         true
     }
 
-    fn retain(&mut self, mut keep: impl FnMut(&Entry, u64) -> bool) {
+    /// Did the app that copied entry `index` mark it as concealed?
+    pub fn is_concealed(&self, index: usize) -> bool {
+        self.concealed.get(index).copied().unwrap_or(false)
+    }
+
+    fn retain(&mut self, mut keep: impl FnMut(&Entry, u64, bool) -> bool) {
         let flags: Vec<bool> = self
             .items
             .iter()
             .zip(&self.added)
-            .map(|(e, &t)| keep(e, t))
+            .zip(&self.concealed)
+            .map(|((e, &t), &c)| keep(e, t, c))
             .collect();
         let mut i = 0;
         self.items.retain(|_| {
@@ -395,16 +438,23 @@ impl History {
             j += 1;
             flags[j - 1]
         });
+        let mut k = 0;
+        self.concealed.retain(|_| {
+            k += 1;
+            flags[k - 1]
+        });
     }
 
     pub fn truncate(&mut self, max: usize) {
         self.items.truncate(max);
         self.added.truncate(max);
+        self.concealed.truncate(max);
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
         self.added.clear();
+        self.concealed.clear();
     }
 
     /// Remove one entry. Returns true if it existed.
@@ -414,6 +464,7 @@ impl History {
         }
         self.items.remove(index);
         self.added.remove(index);
+        self.concealed.remove(index);
         true
     }
 
@@ -424,7 +475,7 @@ impl History {
         }
         let cutoff = now.saturating_sub(days as u64 * 86_400);
         let before = self.items.len();
-        self.retain(|_, t| t >= cutoff);
+        self.retain(|_, t, _| t >= cutoff);
         self.items.len() != before
     }
 
@@ -517,6 +568,7 @@ mod tests {
         let json = serde_json::to_string(&HistoryFile {
             items: vec![t("a"), img.clone()],
             added: vec![],
+            concealed: vec![],
         })
         .unwrap();
         let back: HistoryFile = serde_json::from_str(&json).unwrap();
@@ -530,6 +582,7 @@ mod tests {
         let json = serde_json::to_string(&HistoryFile {
             items: vec![rich.clone()],
             added: vec![],
+            concealed: vec![],
         })
         .unwrap();
         let back: HistoryFile = serde_json::from_str(&json).unwrap();
@@ -572,6 +625,41 @@ mod tests {
     fn old_file_without_times_loads() {
         let f: HistoryFile = serde_json::from_str(r#"{"items":["a"]}"#).unwrap();
         assert!(f.added.is_empty());
+        assert!(f.concealed.is_empty());
+    }
+
+    #[test]
+    fn concealed_flag_follows_its_entry() {
+        let mut h = History::default();
+        h.push(t("a"), 10);
+        h.push_flagged(t("secret"), true, 10);
+        h.push(t("b"), 10);
+        assert!(!h.is_concealed(0));
+        assert!(h.is_concealed(1));
+        assert!(!h.is_concealed(2));
+        // Copied again without the flag (e.g. picked from the menu): stays concealed.
+        assert!(h.push(t("secret"), 10));
+        assert_eq!(h.items[0], t("secret"));
+        assert!(h.is_concealed(0));
+        assert!(!h.is_concealed(1));
+        // Re-copied on top with the flag marks a plain entry.
+        assert!(h.push_flagged(t("secret2"), false, 10));
+        assert!(h.push_flagged(t("secret2"), true, 10));
+        assert!(h.is_concealed(0));
+        assert!(h.remove(0));
+        assert!(h.is_concealed(0));
+        h.truncate(1);
+        assert!(h.is_concealed(0));
+        assert!(!h.is_concealed(5));
+
+        let json = serde_json::to_string(&HistoryFile {
+            items: h.items.clone(),
+            added: h.added.clone(),
+            concealed: h.concealed.clone(),
+        })
+        .unwrap();
+        let back: HistoryFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.concealed, vec![true]);
     }
 
     #[test]
@@ -584,6 +672,7 @@ mod tests {
         assert_eq!(c.hotkey, "cmd+shift+v");
         assert_eq!(c.max_age_days, 7);
         assert!(c.paste_plain_by_default);
+        assert!(c.mask_secrets);
     }
 
     #[test]
