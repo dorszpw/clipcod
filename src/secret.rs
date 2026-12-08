@@ -288,6 +288,18 @@ fn known_token(t: &str) -> Option<&'static str> {
             }
         }
     }
+    // Azure DevOps PAT (2024 format): 84 alphanumerics with fixed markers inside.
+    if t.len() == 84 && alnum(t) && &t[52..58] == "JQQJ99" && &t[76..80] == "AZDO" {
+        return Some("Azure DevOps token");
+    }
+    // Older Azure DevOps PAT: 52 characters of lowercase base32.
+    if t.len() == 52
+        && t.bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        && t.bytes().filter(u8::is_ascii_digit).count() >= 3
+    {
+        return Some("Azure DevOps token");
+    }
     if let Some(r) = t.strip_prefix("hf_") {
         if r.len() >= 30 && alnum(r) {
             return Some("Hugging Face token");
@@ -618,6 +630,36 @@ mod tests {
                 "_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
             ),
             "DigitalOcean token",
+        );
+        let ado = format!(
+            "{}{}{}{}{}",
+            "Xb3dEf6hIj9kLmN0pQrStUvWxYz1".repeat(2).get(..52).unwrap(),
+            "JQQJ99",
+            "BCACAAAAA9YYElAAAS",
+            "AZDO",
+            "Q7r2"
+        );
+        token(&ado, "Azure DevOps token");
+        assert_eq!(
+            masked_title(&ado, looks_secret(&ado).unwrap()),
+            "X•••••••  Azure DevOps token"
+        );
+        // Same length and alphabet without the markers is not taken for one.
+        assert_eq!(known_token(&ado.replace("AZDO", "ABCD")), None);
+        token(&fake("ADO_PAT=", &ado), "Azure DevOps token");
+        let legacy = "k7wq3rmz5tnb2xvh6pdj4cyf".repeat(3)[..52].to_string();
+        token(&legacy, "Azure DevOps token");
+        assert_eq!(
+            masked_title(&legacy, Reason::Token("Azure DevOps token")),
+            "k•••••••  Azure DevOps token"
+        );
+        // 52 lowercase letters without digits, or with spaces, are just text.
+        let words = "thequickbrownfoxjumpsoverthelazydogandkeepsonrunning";
+        assert_eq!(words.len(), 52);
+        assert_eq!(looks_secret(words), None);
+        assert_eq!(
+            looks_secret("the quick brown fox jumps over 2 lazy dogs in 3 days"),
+            None
         );
         token(
             &fake("hf_", "AbCdEfGhIjKlMnOpQrStUvWxYz01234567"),

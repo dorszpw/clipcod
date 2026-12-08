@@ -35,7 +35,7 @@ A small macOS menu bar clipboard history manager written in Rust, inspired by ho
   If you turn skipping off, those copies are kept but always shown masked.
 - **Masking:** with "Mask Passwords and API Keys" on (the default), the menu hides entries that look like
   secrets: known key formats (GitHub, GitLab, AWS, OpenAI, Anthropic, Stripe, Slack, Google, npm, Twilio,
-  SendGrid, DigitalOcean, Hugging Face, JWTs, private key blocks) and short random-looking passwords.
+  SendGrid, DigitalOcean, Hugging Face, Azure DevOps, JWTs, private key blocks) and short random-looking passwords.
   Detection is deliberately cautious, so some secrets (e.g. passwords made of words) stay visible.
   Masking only changes what the menu shows; the history file still holds the real text.
 - **No network:** Clipcod makes no network connections and sends no telemetry. Clip contents are never logged.
